@@ -1783,6 +1783,7 @@ class DisappTrksProcessor(BaseProcessorABC):
         trigger_event = offline_event & _met_trigger_mask(self.events)
         met_trigger_event = tag_event & _met_trigger_mask(self.events)
         dphi = _leading_jet_delta_phi(self.events, met_phi)
+        dphi_no_mu = _leading_jet_delta_phi(self.events, self.events.MetNoMu.phi)
         matched_object_d_r = (
             minimum_delta_r(self.events.IsoTrack, tags)
             if flavor == "tau"
@@ -1839,6 +1840,13 @@ class DisappTrksProcessor(BaseProcessorABC):
             ] = ak.where(
                 control_event,
                 dphi,
+                -1.0,
+            )
+            self.events[
+                f"n{prefix}BackgroundDeltaPhiMetJetLeadingVsMetNoMuPt_{layer}"
+            ] = ak.where(
+                control_event,
+                dphi_no_mu,
                 -1.0,
             )
 

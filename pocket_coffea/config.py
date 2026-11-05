@@ -1222,6 +1222,26 @@ for prefix, label in (
                         ),
                     ]
                 ),
+                f"n{prefix}BackgroundDeltaPhiMetJetLeadingVsMetNoMuPt_{layer}": HistConf(
+                    [
+                        Axis(
+                            coll="events",
+                            field=f"n{prefix}BackgroundMetNoMuPt_{layer}",
+                            bins=100,
+                            start=0,
+                            stop=1000,
+                            label=f"{label} MET no mu ({layer}) [GeV]",
+                        ),
+                        Axis(
+                            coll="events",
+                            field=f"n{prefix}BackgroundDeltaPhiMetJetLeadingVsMetNoMuPt_{layer}",
+                            bins=32,
+                            start=0,
+                            stop=3.2,
+                            label=f"{label} delta phi(leading jet, MET no mu) ({layer})",
+                        ),
+                    ]
+                ),
             }
         )
 
