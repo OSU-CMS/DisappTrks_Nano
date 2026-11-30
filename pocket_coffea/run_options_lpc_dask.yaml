@@ -20,7 +20,7 @@ queue: "microcentury"
 adaptive: false
 retries: 3
 tree-reduction: 10
-skip-bad-files: true
+skip-bad-files: false  # 2026-11-30: fail+retry instead of silently dropping unreadable chunks (they caused incomplete outputs)
 
 # Let lpcjobqueue choose an LPC-safe scheduler port unless you need to pin one.
 dask-scheduler-port: null
@@ -34,3 +34,9 @@ local-virtualenv: true
 conda-env: false
 worker-python: "/srv/.env/bin/python"
 custom-setup-commands: null
+
+# Extra condor submit directives for the dask workers (merged into job_extra_directives in executors_lpc.py).
+# 2026-11-20: keep workers off cmswn2222.fnal.gov, a black-hole worker node where every dask worker dies at
+# startup ("Nanny failed to start"); condor appends its default Arch/OpSys/Disk/Memory requirements to this.
+dask-job-extra-directives:
+  requirements: (TARGET.Machine =!= "cmswn2222.fnal.gov")

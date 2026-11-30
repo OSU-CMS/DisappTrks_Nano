@@ -1,0 +1,9 @@
+scaleout: 50
+chunksize: 100000
+queue: "workday"
+mem-per-worker: "4GB"
+cores-per-worker: 1
+jobs-dir: "jobs_2023C_muon"
+job-name: "disapptrks_2023C_muon_submit1"
+dry-run: false
+skip-bad-files: false  # 2026-11-30: match run_options_lpc_dask.yaml (fail+retry instead of silently dropping files)

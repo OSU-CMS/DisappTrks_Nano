@@ -378,6 +378,11 @@ class DaskExecutorFactory(ExecutorFactoryABC):
             job_extra_directives["MY.SingularityImage"] = f'"{worker_image}"'
 
         user_extra_directives = self.run_options.get("dask-job-extra-directives")
+        if user_extra_directives is not None and not isinstance(user_extra_directives, dict):
+            # The runner hands run options over as an OmegaConf DictConfig, which is not a dict:
+            # convert, otherwise directives from the run-options yaml are silently dropped.
+            from omegaconf import OmegaConf
+            user_extra_directives = OmegaConf.to_container(user_extra_directives, resolve=True)
         if isinstance(user_extra_directives, dict):
             job_extra_directives.update(user_extra_directives)
 
