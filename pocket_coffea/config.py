@@ -869,6 +869,26 @@ selected_categories = {
     **fake_track_diagnostic_categories,
 }
 
+# Blinding guard (BLIND-01, 2026-11-30). On data, unless DISAPPTRKS_UNBLIND=1, refuse the
+# search_region/signal_acceptance modes and drop every search-region-level category (search,
+# disappearing_track_*, signal_selection_*, and the diagnostic stages from E_calo on) from the
+# other modes. MC is untouched. See src/disapptrks/blinding.py.
+from disapptrks.blinding import UNBLIND_ENV_VAR, apply_blinding, dataset_json_has_data
+
+running_on_data = dataset_json_has_data(dataset_json, sample=dataset_sample)
+selected_categories, blinded_category_names = apply_blinding(
+    selected_categories,
+    category_mode=category_mode,
+    is_data=running_on_data,
+    unblind=os.environ.get(UNBLIND_ENV_VAR, "").lower() in ("1", "true", "yes", "on"),
+)
+if blinded_category_names:
+    _blinded_list = ", ".join(blinded_category_names)
+    print(
+        f"[blinding] data run: dropped {len(blinded_category_names)} search-region-level "
+        f"categories ({UNBLIND_ENV_VAR} not set): {_blinded_list}"
+    )
+
 pveto_layers = ("NLayers4", "NLayers5", "NLayers6plus")
 outer_hit_variants = {
     "missingOuterHits": "tracker layers without measurement",
