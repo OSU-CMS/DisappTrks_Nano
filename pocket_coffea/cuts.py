@@ -873,6 +873,53 @@ def _z_sideband_skim(events, params, **kwargs):
     return z_control & has_broad_track
 
 
+
+def _z_control_skim(events, params, **kwargs):
+    """Loose raw-Nano Z control for reusable skims (category mode z_control_skim).
+
+    Inclusive w.r.t. the analysis Z controls and their variants: no trigger-object match, >= 2 (not exactly 2) leptons,
+    looser pT/eta/isolation/ID and a wider mass window. Leptons are not recalibrated in this framework, so cuts on the
+    stored values are exact. No track requirement.
+    """
+    p = params
+    if p["control"] == "zmumu":
+        muons = events.Muon
+        selected = muons[
+            (muons.pt > p["pt_min"]) & (abs(muons.eta) < p["eta_max"]) & muons.tightId
+            & (muons.pfRelIso04_all < p["muon_iso_max"])
+        ]
+        first, second = ak.unzip(ak.combinations(selected, 2, axis=1))
+        mass = invariant_mass(first, second, first_mass=0.105658, second_mass=0.105658)
+        trigger = _hlt_or(events, ("IsoMu24",))
+    elif p["control"] == "zee":
+        electrons = events.Electron
+        selected = electrons[
+            (electrons.pt > p["pt_min"]) & (abs(electrons.eta) < p["eta_max"])
+            & (electrons.cutBased >= p["electron_id_min"])
+        ]
+        first, second = ak.unzip(ak.combinations(selected, 2, axis=1))
+        mass = invariant_mass(first, second, first_mass=0.000511, second_mass=0.000511)
+        trigger = single_electron_trigger_mask(events)
+    else:
+        raise ValueError(f"unknown Z control skim: {p['control']}")
+    return (
+        trigger
+        & (ak.num(selected) >= 2)
+        & ak.any((first.charge * second.charge < 0) & (abs(mass - 91.1876) < p["mass_window"]), axis=1)
+    )
+
+
+# Loosened w.r.t. the analysis (mu: pT>26, |eta|<2.1, iso<0.15; e: pT>25, |eta|<2.1, tight ID; |M-MZ|<10).
+z_control_skim_cuts = {
+    control: Cut(
+        name=f"{control}_control_skim",
+        params={"control": control, "pt_min": 20.0, "eta_max": 2.4 if control == "zmumu" else 2.5,
+                "muon_iso_max": 0.25, "electron_id_min": 3, "mass_window": 20.0},
+        function=_z_control_skim,
+    )
+    for control in ("zmumu", "zee")
+}
+
 def _met_hlt(events, params, **kwargs):
     return _hlt_or(events, params["paths"])
 

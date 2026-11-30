@@ -73,6 +73,7 @@ from cuts import (
     tau_trigger_probability_hlt,
     tau_pveto_diagnostic_cuts,
     z_sideband_skim_cuts,
+    z_control_skim_cuts,
 )
 from cuts import (
     has_isr_zmumu,
@@ -657,6 +658,13 @@ if category_mode == "z_sideband_skim":
             "z_sideband_skim requires DISAPPTRKS_SKIM_OUTPUT to name the ROOT output directory"
         )
     skim_cuts = [z_sideband_skim_cuts[fake_track_control_mode]]
+if category_mode == "z_control_skim":
+    if fake_track_control_mode not in ("zmumu", "zee"):
+        raise ValueError("z_control_skim requires DISAPPTRKS_FAKE_TRACK_CONTROL=zmumu or zee")
+    skim_output = os.environ.get("DISAPPTRKS_SKIM_OUTPUT")
+    if not skim_output:
+        raise ValueError("z_control_skim requires DISAPPTRKS_SKIM_OUTPUT to name the ROOT output directory")
+    skim_cuts = [z_control_skim_cuts[fake_track_control_mode]]
 if os.environ.get("DISAPPTRKS_DISABLE_HLT_SKIM", "").lower() in ("1", "true", "yes", "on"):
     skim_cuts = []
 enable_generic_diagnostics = enable_search_diagnostics and (
@@ -923,6 +931,8 @@ elif category_mode == "high_purity_study":
     selected_categories = {"inclusive": common_categories["inclusive"]}
 elif category_mode == "z_sideband_skim":
     selected_categories = {"inclusive": common_categories["inclusive"]}
+elif category_mode == "z_control_skim":
+    selected_categories = {"inclusive": common_categories["inclusive"]}
 elif category_mode == "muon_backgrounds":
     selected_categories = {
         **common_categories,
@@ -1073,7 +1083,7 @@ else:
         "tau_mu_pveto, tau_ele_pveto, muon_pmiss_poffline, "
         "electron_pmiss_poffline, tau_mu_pmiss_poffline, "
         "tau_ele_pmiss_poffline, tau_pmiss_poffline, tau_trigger_probability, "
-        "fake_tracks, high_purity_study, z_sideband_skim, muon_backgrounds, "
+        "fake_tracks, high_purity_study, z_sideband_skim, z_control_skim, muon_backgrounds, "
         "egamma_backgrounds, fiducial_maps, signal_acceptance, search_region, "
         "missing_hits_control, isr_zmumu, met_trigger_efficiency, all."
     )
@@ -1178,6 +1188,7 @@ def _variables_for_mode(mode, variables):
         "fake_tracks": fake_track_prefixes,
         "high_purity_study": ("highPurityStudy",),
         "z_sideband_skim": (),
+        "z_control_skim": (),
         "muon_backgrounds": (
             "nMuon",
             "nTauMu",

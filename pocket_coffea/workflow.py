@@ -381,6 +381,14 @@ def _outside_fiducial_hot_spots(pairs, hot_spots):
         radius = float(hot_spot["radius"])
         mask = mask & (np.sqrt(deta * deta + dphi * dphi) > radius)
     return mask
+SKIM_DROP_COLLECTIONS = frozenset((
+    "L1", "DisplacedMuon", "Proton", "PPSLocalTrack", "SV", "Photon", "FatJet", "FatJetPFCand", "SubJet",
+    "LowPtElectron", "SoftActivityJet", "SoftActivityJetHT", "SoftActivityJetHT2", "SoftActivityJetHT5",
+    "SoftActivityJetHT10", "SoftActivityJetNjets2", "SoftActivityJetNjets5", "SoftActivityJetNjets10", "PFCand",
+    "PVBS", "PFMET", "RawPFMET", "boostedTau", "TauProd", "OtherPV", "DeepMETResponseTune",
+    "DeepMETResolutionTune", "TrkMET", "CaloMET", "FsrPhoton",
+))
+
 Z_MASS = 91.1876
 
 JET_VETO_MAP_FILES = {
@@ -1548,7 +1556,7 @@ class DisappTrksProcessor(BaseProcessorABC):
         explicit temporary directory and retain the upstream output metadata.
         """
 
-        if self._category_mode() != "z_sideband_skim":
+        if self._category_mode() not in ("z_sideband_skim", "z_control_skim"):
             return super().export_skimmed_chunk()
 
         if self._isMC:
@@ -1578,7 +1586,11 @@ class DisappTrksProcessor(BaseProcessorABC):
         with tempfile.TemporaryDirectory(prefix="disapptrks-skim-") as scratch:
             local_path = os.path.join(scratch, filename)
             with uproot.recreate(local_path, compression=uproot.ZSTD(5)) as fout:
-                fout["Events"] = uproot_writeable(self.events)
+                events_out = self.events
+                if self._category_mode() == "z_control_skim":
+                    # Drop collections no analysis code or calibrator reads (checked 2026-11-23; ~38% of the event).
+                    events_out = events_out[[f for f in events_out.fields if f not in SKIM_DROP_COLLECTIONS]]
+                fout["Events"] = uproot_writeable(events_out)
             copy_file(
                 filename,
                 scratch,
