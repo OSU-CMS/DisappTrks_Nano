@@ -293,6 +293,12 @@ lepton_background_require_dedx_cut = os.environ.get(
 search_missing_outer_columns = os.environ.get(
     "DISAPPTRKS_SEARCH_MISSING_OUTER_COLUMNS", "0"
 ).lower() in ("1", "true", "yes", "on")
+# search_region only, opt-in (W3, 2026-11-30): disappearing_track_vetoSF_{loose,loose_any_electron,
+# loose_any_muon}_<layer> categories for the lepton-veto SF systematic (legacy
+# LeptonVetoScaleFactorSystematic), with GenChargino lifetime columns. Signal MC.
+search_lepton_veto_sf = os.environ.get(
+    "DISAPPTRKS_SEARCH_LEPTON_VETO_SF", "0"
+).lower() in ("1", "true", "yes", "on")
 search_require_dedx_cut = os.environ.get(
     "DISAPPTRKS_SEARCH_REQUIRE_DEDX_CUT", "1"
 ).lower() in ("1", "true", "yes", "on")
@@ -358,6 +364,7 @@ parameters["disapptrks"] = {
     "lepton_background_require_dedx_cut": lepton_background_require_dedx_cut,
     "search_require_dedx_cut": search_require_dedx_cut,
     "search_missing_outer_columns": search_missing_outer_columns,
+    "search_lepton_veto_sf": search_lepton_veto_sf,
     "missing_hits_require_high_purity": missing_hits_require_high_purity,
     "missing_hits_correction": missing_hits_correction,
     "high_purity_study_layers": high_purity_study_layers,
@@ -801,6 +808,14 @@ elif category_mode == "search_region":
                 staged_search_layer_cuts[f"candidate_track_{_layer}"],
                 staged_search_layer_cuts[f"no_missing_outer_track_{_layer}"],
             ]
+        if search_lepton_veto_sf:
+            # W3: no candidate stage here -- it already contains the any-lepton vetoes.
+            for _kind in ("loose", "loose_any_electron", "loose_any_muon"):
+                selected_categories[f"disappearing_track_vetoSF_{_kind}_{_layer}"] = [
+                    basic_event_selection,
+                    staged_search_layer_cuts[f"isolated_track_{_layer}"],
+                    staged_search_layer_cuts[f"veto_sf_{_kind}_track_{_layer}"],
+                ]
 elif category_mode == "missing_hits_control":
     # Muon control regions for the missing-hits (hit-drop) correction fits
     # (SIG-02/03) and the hit systematics (SYST-06..08), following the Run 2
@@ -1959,6 +1974,16 @@ if category_mode == "search_region" and search_missing_outer_columns:
                 store_size=True,
             ),
         ]
+
+if category_mode == "search_region" and search_lepton_veto_sf:
+    _signal_columns = sideband_event_columns["bysample"].setdefault(
+        "SIGNAL_Chargino", {"inclusive": [], "bycategory": {}}
+    )
+    for _layer in ("NLayers4", "NLayers5", "NLayers6plus", "combinedBins"):
+        for _kind in ("loose", "loose_any_electron", "loose_any_muon"):
+            _signal_columns["bycategory"][f"disappearing_track_vetoSF_{_kind}_{_layer}"] = [
+                ColOut("GenChargino", ["ctau", "isDecayed"], flatten=True, store_size=True),
+            ]
 
 if category_mode == "signal_acceptance":
     category_selection = CartesianSelection(

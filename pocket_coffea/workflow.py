@@ -67,6 +67,7 @@ from disapptrks.selections import (
     search_track_cutflow_masks,
     search_track_mask,
     disappearing_track_selection_cutflow_masks,
+    lepton_veto_sf_track_masks,
     single_electron_trigger_mask,
     trigger_matched_track_mask,
     run3_tight_lepton_veto_jet_mask,
@@ -1461,6 +1462,14 @@ class DisappTrksProcessor(BaseProcessorABC):
                 "DISAPPTRKS_SEARCH_REQUIRE_DEDX_CUT", "1"
             ).lower() in ("1", "true", "yes", "on")
 
+    def _lepton_veto_sf_enabled(self):
+        try:
+            return bool(self.params.disapptrks.search_lepton_veto_sf)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_SEARCH_LEPTON_VETO_SF", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
     def _missing_outer_columns_enabled(self):
         try:
             return bool(self.params.disapptrks.search_missing_outer_columns)
@@ -2693,6 +2702,21 @@ class DisappTrksProcessor(BaseProcessorABC):
                 ]
                 self.events[f"IsoTrackSearchNoMissOuter_{layer}"] = selected
                 self.events[f"nIsoTrackSearchNoMissOuter_{layer}"] = ak.num(selected)
+        if self._lepton_veto_sf_enabled():
+            # W3 lepton-veto SF (legacy LeptonVetoScaleFactorSystematic): search selection with the
+            # loose e/mu vetoes, and the subsets also passing the any-electron / any-muon veto,
+            # per layer bin, with the same fiducial-map masking as the search selection.
+            for kind, kind_mask in lepton_veto_sf_track_masks(
+                self.events.IsoTrack,
+                require_dedx_max_over_median=require_search_dedx_cut,
+            ).items():
+                if search_fiducial_mask is not None:
+                    kind_mask = kind_mask & search_fiducial_mask
+                kind_tracks = self.events.IsoTrack[kind_mask]
+                for layer in ("NLayers4", "NLayers5", "NLayers6plus", "combinedBins"):
+                    self.events[f"nIsoTrackSearchVetoSF_{kind}_{layer}"] = ak.num(
+                        kind_tracks[layer_mask(kind_tracks, layer)]
+                    )
         if (
             self._category_mode() == "signal_acceptance"
             and self._signal_dedx_histograms_enabled()

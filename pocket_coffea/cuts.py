@@ -930,6 +930,13 @@ for _layer in ("NLayers4", "NLayers5", "NLayers6plus", "combinedBins"):
         params={"field": f"nIsoTrackSearchNoMissOuter_{_layer}", "minimum": 1},
         function=_has_count,
     )
+    # W3 lepton-veto SF: loose-veto search selection and its any-electron / any-muon subsets.
+    for _kind in ("loose", "loose_any_electron", "loose_any_muon"):
+        staged_search_layer_cuts[f"veto_sf_{_kind}_track_{_layer}"] = Cut(
+            name=f"has_veto_sf_{_kind}_track_{_layer}",
+            params={"field": f"nIsoTrackSearchVetoSF_{_kind}_{_layer}", "minimum": 1},
+            function=_has_count,
+        )
 
 signal_acceptance_common_cutflow_cuts = {}
 for _field in SIGNAL_ACCEPTANCE_PRE_LAYER_FIELDS:

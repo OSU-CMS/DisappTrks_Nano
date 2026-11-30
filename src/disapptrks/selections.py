@@ -787,6 +787,47 @@ def disappearing_track_selection_cutflow_masks(
     return masks
 
 
+def lepton_veto_sf_track_masks(
+    tracks,
+    *,
+    require_high_purity: bool = True,
+    require_dedx_max_over_median: bool = True,
+):
+    """Search selection with the loose-veto variant, for the lepton-veto SF systematic (W3).
+
+    Legacy ``LeptonVetoScaleFactorSystematic`` (``disTrkSelectionSmearedJetsLooseVetoes``): the
+    electron and muon vetoes act against cut-based-Veto electrons and Loose-ID muons instead of any
+    reconstructed lepton (the tau veto is unchanged). The relative veto efficiency
+    eff(any-lepton veto) / eff(loose veto) per flavor is the fraction of these tracks that also pass
+    the any-electron (any-muon) veto. Returns three masks over ``tracks`` (combinedBins, >= 4 layers):
+    ``loose``, ``loose_any_electron``, ``loose_any_muon``. ``loose`` & both any-vetoes is exactly
+    the search selection.
+    """
+
+    def outside(dr):
+        return (dr < 0.0) | (dr > 0.15)
+
+    base = isolated_track_selection_cutflow_masks(
+        tracks,
+        layer="combinedBins",
+        require_high_purity=require_high_purity,
+        require_dedx_max_over_median=require_dedx_max_over_median,
+    )["track_dedxMaxOverMedian"]
+    loose = (
+        base
+        & outside(tracks.dRMinVetoElectron)
+        & outside(tracks.dRMinLooseMuon)
+        & outside(tracks.dRMinTauHad)
+        & (tracks.caloEnergy < 10.0)
+        & (tracks.missingOuterHits >= 3)
+    )
+    return {
+        "loose": loose,
+        "loose_any_electron": loose & outside(tracks.dRMinElectron),
+        "loose_any_muon": loose & outside(tracks.dRMinMuon),
+    }
+
+
 def fiducial_map_probe_track_mask(
     tracks,
     *,
