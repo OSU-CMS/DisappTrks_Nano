@@ -809,12 +809,12 @@ fake_track_basic_categories = _categories_with_exact_or_prefix(
 fake_track_zmumu_categories = _categories_with_exact_or_prefix(
     fake_track_categories,
     exact=("fake_zmumu_control",),
-    prefixes=("fake_zmumu_sideband_",),
+    prefixes=("fake_zmumu_sideband_", "fake_zmumu_signal_"),
 )
 fake_track_zee_categories = _categories_with_exact_or_prefix(
     fake_track_categories,
     exact=("fake_zee_control",),
-    prefixes=("fake_zee_sideband_",),
+    prefixes=("fake_zee_sideband_", "fake_zee_signal_"),
 )
 pveto_lepton_background_categories = (
     lepton_background_categories if enable_lepton_background_categories else {}

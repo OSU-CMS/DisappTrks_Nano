@@ -152,6 +152,9 @@ class ANFakeTrackEstimate:
     control_category: str
     sideband_category: str
     basic_yield_category: str | None = None
+    # Relative systematic on zeta (e.g. the layer-dependence uncertainty);
+    # kept out of the Count variances, which stay statistical.
+    transfer_factor_syst: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -790,6 +793,56 @@ def fit_dxy_transfer_factor(
         sigma=sigma,
         constant=constant,
         transfer_factor=transfer_factor,
+    )
+
+
+def _dxy_window_count(counts, edges, window: tuple[float, float], *, histogram: str) -> float:
+    """Sum folded |dxy| bins inside window; the window must fall on bin edges."""
+
+    import numpy as np
+
+    lo, hi = window
+    mask = (edges[:-1] >= lo - 1e-9) & (edges[1:] <= hi + 1e-9)
+    covered = float(np.sum(np.diff(edges)[mask]))
+    if not np.isclose(covered, hi - lo, atol=1e-9):
+        raise ValueError(
+            f"|dxy| window {window} does not fall on the bin edges of {histogram!r}"
+        )
+    return float(np.sum(counts[mask]))
+
+
+def direct_dxy_transfer_factor(
+    histograms,
+    *,
+    control_region: str,
+    histogram: str,
+    numerator_range: tuple[float, float] = (0.0, 0.02),
+    denominator_range: tuple[float, float] = (0.05, 0.50),
+) -> DxyTransferFactorFit:
+    """Count zeta = N(numerator_range) / N(denominator_range) directly.
+
+    histograms is a sequence of folded |dxy| (counts, edges) pairs; their window
+    counts are summed before taking the ratio, so several Z->ll controls and run
+    periods can be pooled into one zeta.  Errors are Poisson on the summed counts.
+    """
+
+    numerator = denominator = 0.0
+    for counts, edges in histograms:
+        numerator += _dxy_window_count(counts, edges, numerator_range, histogram=histogram)
+        denominator += _dxy_window_count(counts, edges, denominator_range, histogram=histogram)
+    if denominator <= 0.0:
+        raise ValueError(f"no sideband entries to count zeta for {histogram!r} in {control_region}")
+
+    return DxyTransferFactorFit(
+        control_region=control_region,
+        histogram=f"direct:{histogram}:{numerator:g}/{denominator:g}",
+        numerator_range=numerator_range,
+        denominator_range=denominator_range,
+        fit_range=denominator_range,
+        amplitude=0.0,
+        sigma=0.0,
+        constant=0.0,
+        transfer_factor=Count(numerator) / Count(denominator),
     )
 
 
@@ -1768,6 +1821,7 @@ def estimate_fake_track_background_an(
     basic_dataset: str | None = None,
     basic_sample: str | None = None,
     basic_variation: str | None = None,
+    transfer_factor_syst: float | None = None,
 ) -> ANFakeTrackEstimate:
     control_events = _count_from_cutflow(
         dict(cutflow),
@@ -1835,6 +1889,7 @@ def estimate_fake_track_background_an(
         control_category=control_category,
         sideband_category=sideband_category,
         basic_yield_category=basic_yield_category,
+        transfer_factor_syst=transfer_factor_syst,
     )
 
 
@@ -1972,6 +2027,8 @@ def write_an_fake_track_latex(
     *,
     run_period: str,
     include_table_env: bool = False,
+    layer_zeta_ratio: Count | None = None,
+    scaled_layers: Sequence[str] = (),
 ) -> None:
     """Write the Chapter-5 fake-track estimate table."""
 
@@ -2030,6 +2087,17 @@ def write_an_fake_track_latex(
                 "% Transfer factor: fixed AN Section-5.2 value for this "
                 "run period and control region.\n"
             )
+        elif fit.histogram.startswith("direct:"):
+            out.write(
+                "% Transfer factor: direct count N(|dxy| < "
+                f"{fit.numerator_range[1]}) / N({fit.denominator_range[0]} <= |dxy| < "
+                f"{fit.denominator_range[1]} cm), {fit.histogram.removeprefix('direct:')}.\n"
+            )
+            if layer_zeta_ratio is not None:
+                out.write(
+                    f"% zeta for {', '.join(scaled_layers)}: direct zeta x layer ratio "
+                    f"R = {layer_zeta_ratio.value:.4g} +- {layer_zeta_ratio.error:.4g}.\n"
+                )
         else:
             out.write(
                 "% Fit: Gaussian with mean fixed to zero plus constant, "

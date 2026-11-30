@@ -1429,6 +1429,15 @@ for layer in (*PVETO_LAYERS, "combinedBins"):
         f"fake_zee_sideband_{layer}",
         f"nFakeZeeSideband_{layer}",
     )
+    # Signal-region-only fake estimate: Z-control events with >= 1 disappearing track at |d0| < 0.02 cm.
+    fake_track_cuts[f"fake_zmumu_signal_{layer}"] = _make_count_cut(
+        f"fake_zmumu_signal_{layer}",
+        f"nFakeZMuMuSignal_{layer}",
+    )
+    fake_track_cuts[f"fake_zee_signal_{layer}"] = _make_count_cut(
+        f"fake_zee_signal_{layer}",
+        f"nFakeZeeSignal_{layer}",
+    )
 
 for layer in PVETO_LAYERS:
     lepton_pveto_cuts[f"electron_veto_zwindow_{layer}"] = _make_count_cut(

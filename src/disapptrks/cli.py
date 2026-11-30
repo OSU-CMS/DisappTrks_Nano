@@ -23,8 +23,10 @@ from .datasets import (
     write_grouped_filelists,
 )
 from .fake_tracks import (
+    DxyTransferFactorFit,
     Count,
     estimate_fake_track_background,
+    direct_dxy_transfer_factor,
     estimate_fake_track_background_an,
     fit_dxy_transfer_factor,
     fixed_an_transfer_factor_fit,
@@ -605,12 +607,66 @@ def _estimate_fake_tracks_command(args: argparse.Namespace) -> int:
         }[args.an_control]
 
         counts = edges = signed_counts = signed_edges = None
-        if args.transfer_factor_source == "fixed":
-            if args.fit_plot:
+        if args.transfer_factor_source in ("fixed", "direct", "signal-region") and args.fit_plot:
+            raise SystemExit(
+                "error: --fit-plot requires --transfer-factor-source fit"
+            )
+        layer_zeta_ratio = None
+        layer_zeta_syst = _parse_layer_zeta_syst(args.layer_zeta_syst)
+        if args.layer_zeta_ratio is not None or layer_zeta_syst:
+            if args.transfer_factor_source != "direct":
                 raise SystemExit(
-                    "error: --fit-plot requires --transfer-factor-source fit"
+                    "error: --layer-zeta-ratio/--layer-zeta-syst require "
+                    "--transfer-factor-source direct"
                 )
+        if args.layer_zeta_ratio is not None:
+            ratio, ratio_error = args.layer_zeta_ratio
+            layer_zeta_ratio = Count(ratio, ratio_error * ratio_error)
+        if args.transfer_factor_source == "signal-region":
+            # Signal-region-only method: P_fake = N(>= 1 disappearing track with |d0| < 0.02 cm | Z) / N_Z.
+            # No transfer factor (fixed to exactly 1); the estimate's sideband slot holds the signal-region count.
+            control_cfg = dict(control_cfg, sideband_category=control_cfg["sideband_category"].replace("_sideband_", "_signal_"))
+            fit = DxyTransferFactorFit(
+                control_region=control_cfg["control_region"],
+                histogram="signal-region:" + control_cfg["sideband_category"],
+                numerator_range=(0.0, 0.02),
+                denominator_range=(0.0, 0.02),
+                fit_range=(0.0, 0.0),
+                amplitude=0.0,
+                sigma=0.0,
+                constant=0.0,
+                transfer_factor=Count(1.0, 0.0),
+            )
+        elif args.transfer_factor_source == "fixed":
             fit = fixed_an_transfer_factor_fit(args.run_period, args.an_control)
+        elif args.transfer_factor_source == "direct":
+            # Pool the folded |d0| counts of every listed Z->ll output (e.g. one
+            # era group, both controls); default to this control's own files.
+            pool = {
+                "fakeZMuMuFitTrack_absDxy": args.direct_zmumu_files,
+                "fakeZeeFitTrack_absDxy": args.direct_zee_files,
+            }
+            histograms = [
+                summed_hist_counts_edges(_load_outputs(files), histogram)
+                for histogram, files in pool.items()
+                if files
+            ]
+            used = [histogram for histogram, files in pool.items() if files]
+            if not histograms:
+                histograms = [
+                    summed_hist_counts_edges(
+                        outputs,
+                        control_cfg["histogram"],
+                        dataset=args.dataset,
+                        sample=args.sample,
+                    )
+                ]
+                used = [control_cfg["histogram"]]
+            fit = direct_dxy_transfer_factor(
+                histograms,
+                control_region=control_cfg["control_region"],
+                histogram="+".join(used),
+            )
         else:
             counts, edges = summed_hist_counts_edges(
                 outputs,
@@ -650,12 +706,24 @@ def _estimate_fake_tracks_command(args: argparse.Namespace) -> int:
             )
             print(f"Wrote {args.fit_plot}")
 
+        # The direct zeta is measured on NLayers4 tracks; layers listed in
+        # --layer-zeta-ratio-layers get it scaled by the measured layer ratio R.
+        scaled_layers = (
+            [layer for layer in args.layers if layer in args.layer_zeta_ratio_layers]
+            if layer_zeta_ratio is not None
+            else []
+        )
         estimates = [
             estimate_fake_track_background_an(
                 source,
                 layer=layer,
                 control_region=control_cfg["control_region"],
-                transfer_factor=fit.transfer_factor,
+                transfer_factor=(
+                    fit.transfer_factor * layer_zeta_ratio
+                    if layer in scaled_layers
+                    else fit.transfer_factor
+                ),
+                transfer_factor_syst=layer_zeta_syst.get(layer),
                 control_category=control_cfg["control_category"],
                 sideband_category=control_cfg["sideband_category"].format(layer=layer),
                 basic_yield_category=args.basic_yield_category,
@@ -697,6 +765,15 @@ def _estimate_fake_tracks_command(args: argparse.Namespace) -> int:
                         "variance": fit.transfer_factor.variance,
                     },
                 },
+                "layer_zeta_ratio": (
+                    None
+                    if layer_zeta_ratio is None
+                    else {
+                        "value": layer_zeta_ratio.value,
+                        "error": layer_zeta_ratio.error,
+                        "layers": scaled_layers,
+                    }
+                ),
                 "estimates": [e.as_dict() for e in estimates],
             }
             args.output_json.write_text(json.dumps(payload, indent=2, sort_keys=True))
@@ -709,12 +786,16 @@ def _estimate_fake_tracks_command(args: argparse.Namespace) -> int:
                 args.output_tex,
                 run_period=args.run_period,
                 include_table_env=args.table_env,
+                layer_zeta_ratio=layer_zeta_ratio,
+                scaled_layers=scaled_layers,
             )
             print(f"Wrote {args.output_tex}")
 
         source_detail = f"{args.transfer_factor_source} transfer factor"
         if args.transfer_factor_source == "fit":
             source_detail += f", fit sigma={fit.sigma:.6g}"
+        elif args.transfer_factor_source == "direct":
+            source_detail += f", {fit.histogram.removeprefix('direct:')}"
         print(
             f"{control_cfg['control_region']}: "
             f"zeta={fit.transfer_factor.value:.6g} ± {fit.transfer_factor.error:.6g} "
@@ -726,8 +807,17 @@ def _estimate_fake_tracks_command(args: argparse.Namespace) -> int:
                 if estimate.fake_yield is None
                 else f"N_fake={estimate.fake_yield.value:.6g} ± {estimate.fake_yield.error:.6g}"
             )
+            zeta_detail = ""
+            if estimate.layer in scaled_layers:
+                zeta_detail += (
+                    f"zeta={estimate.transfer_factor.value:.6g} ± "
+                    f"{estimate.transfer_factor.error:.6g} (x R), "
+                )
+            if estimate.transfer_factor_syst is not None:
+                zeta_detail += f"zeta syst={estimate.transfer_factor_syst:.3g} (rel), "
             print(
                 f"{estimate.layer}: "
+                f"{zeta_detail}"
                 f"N_Z={estimate.control_events.value:.6g}, "
                 f"N_sideband={estimate.sideband_events.value:.6g}, "
                 f"P_raw={estimate.raw_probability.value:.6g} ± {estimate.raw_probability.error:.6g}, "
@@ -881,6 +971,11 @@ def _make_standard_fake_track_estimate_command(args: argparse.Namespace) -> int:
                 run_period=run_period,
                 an_control=control,
                 transfer_factor_source=args.transfer_factor_source,
+                direct_zmumu_files=args.direct_zmumu_files,
+                direct_zee_files=args.direct_zee_files,
+                layer_zeta_ratio=args.layer_zeta_ratio,
+                layer_zeta_ratio_layers=args.layer_zeta_ratio_layers,
+                layer_zeta_syst=args.layer_zeta_syst,
                 layers=["NLayers4", "NLayers5", "NLayers6plus", "combinedBins"],
                 transfer_signal_category="fake_basic3hits_d0_signal",
                 transfer_sideband_category="fake_basic3hits_d0_sideband",
@@ -2207,6 +2302,63 @@ def _summarize_signal_high_purity_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_direct_pool_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--direct-zmumu-files",
+        nargs="+",
+        type=Path,
+        help=(
+            "With --transfer-factor-source direct, Z->mumu outputs whose |d0| "
+            "counts are pooled into zeta (e.g. every era of one era group)."
+        ),
+    )
+    parser.add_argument(
+        "--direct-zee-files",
+        nargs="+",
+        type=Path,
+        help=(
+            "With --transfer-factor-source direct, Z->ee outputs pooled into the "
+            "same zeta. Without either option, zeta comes from the control's own files."
+        ),
+    )
+    parser.add_argument(
+        "--layer-zeta-ratio",
+        nargs=2,
+        type=float,
+        metavar=("VALUE", "ERROR"),
+        help=(
+            "With --transfer-factor-source direct, scale zeta by the measured "
+            "zeta(layer)/zeta(NLayers4) ratio R for --layer-zeta-ratio-layers; "
+            "ERROR is propagated into zeta."
+        ),
+    )
+    parser.add_argument(
+        "--layer-zeta-ratio-layers",
+        nargs="+",
+        default=["NLayers5", "NLayers6plus"],
+        help="Layer bins scaled by --layer-zeta-ratio (default: NLayers5 NLayers6plus).",
+    )
+    parser.add_argument(
+        "--layer-zeta-syst",
+        nargs="+",
+        metavar="LAYER=REL",
+        help=(
+            "Relative zeta systematic per layer bin (e.g. NLayers6plus=0.38), "
+            "written to the JSON as transfer_factor_syst; not added to the errors."
+        ),
+    )
+
+
+def _parse_layer_zeta_syst(values: list[str] | None) -> dict[str, float]:
+    out = {}
+    for value in values or []:
+        layer, sep, rel = value.partition("=")
+        if not sep:
+            raise SystemExit(f"error: --layer-zeta-syst expects LAYER=REL, got {value!r}")
+        out[layer] = float(rel)
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(prog="disapptrks")
     subparsers = parser.add_subparsers(dest="command")
@@ -3269,13 +3421,15 @@ def main():
     )
     fake_tracks.add_argument(
         "--transfer-factor-source",
-        choices=["fixed", "fit"],
+        choices=["fixed", "fit", "direct", "signal-region"],
         default="fixed",
         help=(
             "For --an-control, use fixed AN Section-5.2 zeta values by "
-            "run period/control region, or refit zeta from the input outputs."
+            "run period/control region, refit zeta from the input outputs, or "
+            "count it directly as N(|d0| < 0.02) / N(0.05 <= |d0| < 0.5)."
         ),
     )
+    _add_direct_pool_arguments(fake_tracks)
     fake_tracks.add_argument(
         "--layers",
         nargs="+",
@@ -3431,10 +3585,11 @@ def main():
     )
     standard_fake_tracks.add_argument(
         "--transfer-factor-source",
-        choices=["fixed", "fit"],
+        choices=["fixed", "fit", "direct", "signal-region"],
         default="fit",
         help="Transfer-factor source (default: fit).",
     )
+    _add_direct_pool_arguments(standard_fake_tracks)
     standard_fake_tracks.add_argument(
         "--fit-plots",
         action="store_true",

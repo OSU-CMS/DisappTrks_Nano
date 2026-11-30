@@ -697,7 +697,9 @@ def _z_to_ee_control_diagnostics(
     selected = electrons[mask]
     electron_dz = trigger & (ak.num(selected) >= 2)
     electron_pt32 = electron_dz & ak.any(selected.pt > 32.0, axis=1)
-    first, second = ak.unzip(ak.combinations(selected, 2, axis=1))
+    # Tags as in _z_to_ee_control_mask: the selected electrons with the trigger-object match when it is attached.
+    tags = selected[selected.matchedSingleElectron] if "matchedSingleElectron" in selected.fields else selected
+    first, second = ak.unzip(ak.combinations(tags, 2, axis=1))
     pair_mass = invariant_mass(
         first,
         second,
@@ -705,7 +707,9 @@ def _z_to_ee_control_diagnostics(
         second_mass=ELECTRON_MASS,
     )
     os_z = (first.charge * second.charge < 0) & (abs(pair_mass - Z_MASS) < 10.0)
-    z_os_window = electron_pt32 & (ak.num(selected) == 2) & ak.any(os_z, axis=1)
+    z_os_window = (
+        trigger & (ak.num(tags) == 2) & ak.any(tags.pt > 32.0, axis=1) & ak.any(os_z, axis=1)
+    )
     diagnostics = {
         "event_trigger": trigger,
         "electron_pt25": electron_pt25,
@@ -2380,14 +2384,17 @@ class DisappTrksProcessor(BaseProcessorABC):
             return
         if (
             "Electron" in self.events.fields
-            and
-            self._mode_enabled(
-                "electron_pveto",
-                "tau_ele_pveto",
-                "electron_pmiss_poffline",
-                "tau_ele_pmiss_poffline",
-                "fake_zee",
-                "fiducial_maps",
+            and (
+                self._mode_enabled(
+                    "electron_pveto",
+                    "tau_ele_pveto",
+                    "electron_pmiss_poffline",
+                    "tau_ele_pmiss_poffline",
+                    "fake_zee",
+                    "fiducial_maps",
+                )
+                # Z->ee fake-track control: trigger-match both tag electrons, like the Z->mumu tags (2026-11-30).
+                or self._category_mode() == "fake_tracks"
             )
         ):
             self.events["Electron"] = add_electron_derived_fields(self.events)
@@ -3373,6 +3380,11 @@ class DisappTrksProcessor(BaseProcessorABC):
             d0_region="sideband",
             fiducial_hot_spots=fake_fiducial_hot_spots,
         )
+        fake_signal_base_mask = _fake_track_base_mask_with_fiducial(
+            self.events.IsoTrack,
+            d0_region="signal",
+            fiducial_hot_spots=fake_fiducial_hot_spots,
+        )
 
         if "basic" in controls:
             # MC-only truth study of basic-selection tracks (never built for data: the basic-selection
@@ -3476,6 +3488,15 @@ class DisappTrksProcessor(BaseProcessorABC):
                     require_dedx_max_over_median=require_dedx_max_over_median,
                     base_mask=fake_sideband_base_mask,
                 )
+                self.events[f"nFakeZMuMuSignal_{layer}"] = _fake_track_count_for_control(
+                    self.events,
+                    fake_zmumu_control,
+                    layer=layer,
+                    d0_region="signal",
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                    base_mask=fake_signal_base_mask,
+                )
                 if self._fake_sideband_histograms_enabled():
                     _add_fake_sideband_track_diagnostics(
                         self.events,
@@ -3550,6 +3571,15 @@ class DisappTrksProcessor(BaseProcessorABC):
                     fiducial_hot_spots=fake_fiducial_hot_spots,
                     require_dedx_max_over_median=require_dedx_max_over_median,
                     base_mask=fake_sideband_base_mask,
+                )
+                self.events[f"nFakeZeeSignal_{layer}"] = _fake_track_count_for_control(
+                    self.events,
+                    fake_zee_control,
+                    layer=layer,
+                    d0_region="signal",
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                    base_mask=fake_signal_base_mask,
                 )
                 if self._fake_sideband_histograms_enabled():
                     _add_fake_sideband_track_diagnostics(
@@ -4302,6 +4332,11 @@ class DisappTrksProcessor(BaseProcessorABC):
             d0_region="sideband",
             fiducial_hot_spots=fake_fiducial_hot_spots,
         )
+        fake_signal_base_mask = _fake_track_base_mask_with_fiducial(
+            self.events.IsoTrack,
+            d0_region="signal",
+            fiducial_hot_spots=fake_fiducial_hot_spots,
+        )
         for layer in (*PVETO_LAYERS, "combinedBins"):
             self.events[f"nFakeControl_{layer}"] = ak.num(
                 self.events.IsoTrack[
@@ -4376,6 +4411,15 @@ class DisappTrksProcessor(BaseProcessorABC):
                 require_dedx_max_over_median=require_dedx_max_over_median,
                 base_mask=fake_sideband_base_mask,
             )
+            self.events[f"nFakeZMuMuSignal_{layer}"] = _fake_track_count_for_control(
+                self.events,
+                fake_zmumu_control,
+                layer=layer,
+                d0_region="signal",
+                fiducial_hot_spots=fake_fiducial_hot_spots,
+                require_dedx_max_over_median=require_dedx_max_over_median,
+                base_mask=fake_signal_base_mask,
+            )
             self.events[f"nFakeZeeSideband_{layer}"] = _fake_track_count_for_control(
                 self.events,
                 fake_zee_control,
@@ -4384,6 +4428,15 @@ class DisappTrksProcessor(BaseProcessorABC):
                 fiducial_hot_spots=fake_fiducial_hot_spots,
                 require_dedx_max_over_median=require_dedx_max_over_median,
                 base_mask=fake_sideband_base_mask,
+            )
+            self.events[f"nFakeZeeSignal_{layer}"] = _fake_track_count_for_control(
+                self.events,
+                fake_zee_control,
+                layer=layer,
+                d0_region="signal",
+                fiducial_hot_spots=fake_fiducial_hot_spots,
+                require_dedx_max_over_median=require_dedx_max_over_median,
+                base_mask=fake_signal_base_mask,
             )
             if self._fake_sideband_histograms_enabled():
                 _add_fake_sideband_track_diagnostics(

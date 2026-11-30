@@ -4,9 +4,12 @@ import numpy as np
 import pytest
 
 from disapptrks.fake_tracks import (
+    Count,
     _hist_counts_edges_with_flow,
     _hist_has_non_sentinel_entries,
+    direct_dxy_transfer_factor,
     estimate_fake_track_background,
+    estimate_fake_track_background_an,
     fit_dxy_transfer_factor,
     fixed_an_transfer_factor_fit,
     write_combined_fake_track_table34_latex,
@@ -155,6 +158,61 @@ def test_fake_track_estimate_json_serializable():
     )
 
     json.dumps(estimate.as_dict())
+
+
+def test_direct_dxy_transfer_factor_pools_window_counts():
+    edges = np.array([0.0, 0.01, 0.02, 0.05, 0.10, 0.25, 0.50])
+    zmumu = np.array([3.0, 4.0, 9.0, 10.0, 20.0, 30.0])
+    zee = np.array([1.0, 2.0, 5.0, 5.0, 10.0, 15.0])
+
+    fit = direct_dxy_transfer_factor(
+        [(zmumu, edges), (zee, edges)],
+        control_region=r"$Z\to\mu\mu$",
+        histogram="fakeZMuMuFitTrack_absDxy+fakeZeeFitTrack_absDxy",
+    )
+
+    # numerator 3+4+1+2 = 10, sideband (0.05-0.5) 60+30 = 90; the 0.02-0.05 gap is excluded
+    assert fit.transfer_factor.value == pytest.approx(10.0 / 90.0)
+    assert fit.transfer_factor.error == pytest.approx(10.0 / 90.0 * np.sqrt(1 / 10 + 1 / 90))
+    assert fit.histogram == "direct:fakeZMuMuFitTrack_absDxy+fakeZeeFitTrack_absDxy:10/90"
+
+
+def test_direct_dxy_transfer_factor_rejects_window_off_bin_edges():
+    edges = np.array([0.0, 0.03, 0.05, 0.50])
+    with pytest.raises(ValueError, match="bin edges"):
+        direct_dxy_transfer_factor(
+            [(np.ones(3), edges)],
+            control_region=r"$Z\to ee$",
+            histogram="fakeZeeFitTrack_absDxy",
+        )
+
+
+def test_an_estimate_with_layer_scaled_zeta_keeps_syst_separate():
+    cutflow = {
+        "fake_zmumu_control": {"dataset": {"sample": {"nominal": 1000.0}}},
+        "fake_zmumu_sideband_NLayers5": {"dataset": {"sample": {"nominal": 10.0}}},
+        "basic": {"dataset": {"sample": {"nominal": 5000.0}}},
+    }
+    zeta = Count(10.0) / Count(90.0) * Count(1.5, 0.25**2)
+
+    estimate = estimate_fake_track_background_an(
+        cutflow,
+        layer="NLayers5",
+        control_region=r"$Z\to\mu\mu$",
+        transfer_factor=zeta,
+        transfer_factor_syst=0.1,
+        control_category="fake_zmumu_control",
+        sideband_category="fake_zmumu_sideband_NLayers5",
+        basic_yield_category="basic",
+        dataset="dataset",
+        sample="sample",
+    )
+
+    assert estimate.transfer_factor.value == pytest.approx(1.5 / 9.0)
+    assert estimate.fake_yield.value == pytest.approx(10.0 / 1000.0 * 1.5 / 9.0 * 5000.0)
+    rel = np.sqrt(1 / 10 + 1 / 90 + (0.25 / 1.5) ** 2 + 1 / 10 + 1 / 1000 + 1 / 5000)
+    assert estimate.fake_yield.error == pytest.approx(estimate.fake_yield.value * rel)
+    assert estimate.as_dict()["transfer_factor_syst"] == 0.1
 
 
 def test_fixed_an_transfer_factor_accepts_run_period_aliases():
