@@ -2118,6 +2118,30 @@ if enable_jet_calibration:
         # PocketCoffea 0.9.13 ships no 2026 METCalibrator entry; 2026 Nano (v15) has the same PUPPI branches as 2025.
         parameters.met_calibration["2026"] = OmegaConf.to_container(parameters.met_calibration["2025"])
 
+# Opt-in signal JES / JER / unclustered-MET systematics (W4, 2026-11-30), Run 2 method: rerun the signal
+# selection with the jets shifted by the total JES uncertainty and by the JER smearing up/down
+# (PocketCoffea's default "total_variation": AK4PFPuppi_JES_Total, AK4PFPuppi_JER; CorrT1METJet is
+# merged with the PUPPI jets for variations, so the shifted low-pT jets enter Type-1 MET as well), and
+# with the unclustered energy of PUPPI MET shifted up/down (METCalibrator unclust_En). MetNoMu is
+# rebuilt from the varied PUPPI MET in apply_object_preselection, which runs per variation. Signal
+# search_region only: each variation is a full extra pass over the events.
+enable_signal_jetmet_syst = _env_flag("DISAPPTRKS_SIGNAL_JETMET_SYST")
+shape_variations = {}
+if enable_signal_jetmet_syst:
+    if not enable_puppi_met_no_mu:
+        raise ValueError("DISAPPTRKS_SIGNAL_JETMET_SYST=1 requires DISAPPTRKS_PUPPI_METNOMU=1")
+    if category_mode != "search_region":
+        raise ValueError("DISAPPTRKS_SIGNAL_JETMET_SYST=1 is only for the signal search_region mode")
+    # e/gamma/tau energy-scale variations propagated to PUPPI MET (JME "leptons and photons"; muons cancel
+    # in MET-no-mu). MC only, nominal untouched; runs after the METCalibrator. See
+    # src/disapptrks/met_object_scale.py for the object selections and the jet-overlap (double-counting) rule.
+    from disapptrks.met_object_scale import METObjectScaleCalibrator
+
+    analysis_calibrators = [*analysis_calibrators, METObjectScaleCalibrator]
+    shape_variations = {
+        "common": {"inclusive": ["jet_calibration", "met_type1_calibration", "met_object_energy_scale"]}
+    }
+
 
 cfg = Configurator(
     parameters=parameters,
@@ -2141,7 +2165,10 @@ cfg = Configurator(
     # SIGNAL_Chargino with DISAPPTRKS_SIGNAL_PILEUP=1, see above).
     weights={"common": {"inclusive": common_inclusive_weights}, "bysample": signal_pileup_bysample},
     weights_classes=weights_classes,
-    variations={"weights": {"common": {"inclusive": []}, "bysample": signal_pileup_bysample}},
+    variations={
+        "weights": {"common": {"inclusive": []}, "bysample": signal_pileup_bysample},
+        **({"shape": shape_variations} if shape_variations else {}),
+    },
     variables=_variables_for_mode(category_mode, {
         **high_purity_study_variables,
         **high_purity_dedx_hit_variables,
