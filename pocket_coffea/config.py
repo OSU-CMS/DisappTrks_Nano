@@ -40,6 +40,7 @@ from cuts import (
     isolated_track_selection,
     electron_pveto_diagnostic_cuts,
     fake_track_cuts,
+    fake_trigmatch_study_cuts,
     golden_json_lumi,
     has_disappearing_track,
     has_high_purity_disappearing_track,
@@ -281,6 +282,24 @@ if any(layer not in ("NLayers4", "NLayers5", "NLayers6plus", "combinedBins") for
 enable_fake_sideband_histograms = os.environ.get(
     "DISAPPTRKS_ENABLE_FAKE_SIDEBAND_HISTOGRAMS", "1"
 ).lower() in ("1", "true", "yes", "on")
+# Fake-track d0 transfer-factor study: |d0| x |eta| (fine |d0| < 0.02 cm) and |d0| x
+# tracking iteration for the Z-control NLayers4 fit tracks, and |d0| x |eta| for the
+# basic-selection NLayers4 d0-sideband tracks (sideband only).  Off by default.
+enable_fake_d0_eta_study = os.environ.get(
+    "DISAPPTRKS_FAKE_D0_ETA_STUDY", "0"
+).lower() in ("1", "true", "yes", "on")
+# Z-control signed d0 x layer x track selection (candidate / candidate without same-flavor veto / disappearing).
+enable_fake_d0_sel_study = os.environ.get(
+    "DISAPPTRKS_FAKE_D0_SEL_STUDY", "0"
+).lower() in ("1", "true", "yes", "on")
+# Z-control counts with/without the tag trigger-object match (event-count categories only).
+enable_fake_trigmatch_study = os.environ.get(
+    "DISAPPTRKS_FAKE_TRIGMATCH_STUDY", "0"
+).lower() in ("1", "true", "yes", "on")
+# Per-track column table of the Z-control layer-study tracks (needs DISAPPTRKS_FAKE_D0_ETA_STUDY=1). Off by default.
+enable_fake_d0_track_table = enable_fake_d0_eta_study and os.environ.get(
+    "DISAPPTRKS_FAKE_D0_TRACK_TABLE", "0"
+).lower() in ("1", "true", "yes", "on")
 fake_track_require_dedx_cut = os.environ.get(
     "DISAPPTRKS_FAKE_TRACK_REQUIRE_DEDX_CUT", "1"
 ).lower() in ("1", "true", "yes", "on")
@@ -302,6 +321,31 @@ search_lepton_veto_sf = os.environ.get(
 search_require_dedx_cut = os.environ.get(
     "DISAPPTRKS_SEARCH_REQUIRE_DEDX_CUT", "1"
 ).lower() in ("1", "true", "yes", "on")
+# dE/dx max/median working-point scan, opt-in: with the mode's dE/dx cut off, still
+# attach the per-track dE/dx summaries and record each selected track's max/median
+# (-1 if it has no retained dE/dx hits, which always fails the cut), so any working
+# point can be applied offline.  fake_tracks: a max/median axis on the
+# DISAPPTRKS_FAKE_D0_ETA_STUDY layer histogram.  search_region: IsoTrackSearch
+# max/median and layer-count columns beside DISAPPTRKS_SEARCH_LIFETIME_COLUMNS.
+enable_dedx_scan = os.environ.get(
+    "DISAPPTRKS_DEDX_SCAN", "0"
+).lower() in ("1", "true", "yes", "on")
+if enable_dedx_scan and (
+    (category_mode == "fake_tracks" and (fake_track_require_dedx_cut or not enable_fake_d0_eta_study))
+    or (category_mode == "search_region" and search_require_dedx_cut)
+):
+    raise ValueError(
+        "DISAPPTRKS_DEDX_SCAN=1 needs the dE/dx cut off (DISAPPTRKS_FAKE_TRACK_REQUIRE_DEDX_CUT=0 "
+        "with DISAPPTRKS_FAKE_D0_ETA_STUDY=1, or DISAPPTRKS_SEARCH_REQUIRE_DEDX_CUT=0)"
+    )
+# Max/median dE/dx working point override, opt-in: "C4,C5" replaces the NLayers4/NLayers5 values of
+# selections.PROBE_TRACK_DEDX_MAX_OVER_MEDIAN (2.5, 2.5) for every mode that applies the cut (fake-track,
+# lepton-background probe/control tracks, search). Applied on the workers in _attach_dedx_track_summary_fields.
+dedx_max_over_median_env = os.environ.get("DISAPPTRKS_DEDX_MAX_OVER_MEDIAN", "").strip()
+dedx_max_over_median = None
+if dedx_max_over_median_env:
+    _c4, _c5 = (float(x) for x in dedx_max_over_median_env.split(","))
+    dedx_max_over_median = {"NLayers4": _c4, "NLayers5": _c5}
 # missing_hits_control only: =0 drops highPurity from the muon control-region
 # tracks (cross-check against the legacy selection, which had no highPurity;
 # combine with DISAPPTRKS_SEARCH_REQUIRE_DEDX_CUT=0 to also drop dE/dx).
@@ -361,6 +405,12 @@ parameters["disapptrks"] = {
     "fake_track_control": fake_track_control_mode,
     "fake_sideband_histograms": enable_fake_sideband_histograms,
     "fake_track_require_dedx_cut": fake_track_require_dedx_cut,
+    "fake_d0_eta_study": enable_fake_d0_eta_study,
+    "fake_d0_track_table": enable_fake_d0_track_table,
+    "fake_d0_sel_study": enable_fake_d0_sel_study,
+    "fake_trigmatch_study": enable_fake_trigmatch_study,
+    "dedx_scan": enable_dedx_scan,
+    "dedx_max_over_median": dedx_max_over_median,
     "lepton_background_require_dedx_cut": lepton_background_require_dedx_cut,
     "search_require_dedx_cut": search_require_dedx_cut,
     "search_missing_outer_columns": search_missing_outer_columns,
@@ -438,7 +488,153 @@ def _skim_cuts_for_mode(mode, sample):
     return []
 
 
+_FAKE_D0_STUDY_DXY_EDGES = [round(0.002 * i, 3) for i in range(10)] + [
+    round(0.01 * i, 2) for i in range(2, 51)
+]
+_FAKE_D0_STUDY_ETA_EDGES = [0.0, 0.3, 0.7, 0.9, 1.2, 1.5, 2.1]
+_FAKE_D0_STUDY_SIGNED_DXY_EDGES = [-e for e in reversed(_FAKE_D0_STUDY_DXY_EDGES[1:])] + _FAKE_D0_STUDY_DXY_EDGES
+
+
+def _fake_d0_study_variables():
+    if not (enable_fake_d0_eta_study and category_mode == "fake_tracks"):
+        return {}
+
+    def dxy_axis(coll):
+        return Axis(coll=coll, field="absDxy", type="variable", bins=_FAKE_D0_STUDY_DXY_EDGES,
+                    label="|d_{0}| [cm]")
+
+    def eta_axis(coll):
+        return Axis(coll=coll, field="absEta", type="variable", bins=_FAKE_D0_STUDY_ETA_EDGES,
+                    label="|#eta|")
+
+    if fake_track_control_mode == "basic":
+        coll = "FakeBasicSidebandTrack"
+        basic_vars = {
+            "fakeD0Study_Basic_absDxyAbsEta": HistConf(
+                [dxy_axis(coll), eta_axis(coll)],
+                only_categories=["basic_selection"],
+                variations=False,
+            ),
+        }
+        # MC ONLY (never data: the basic-selection d0 signal region is blinded)
+        if enable_fake_d0_sel_study and str(dataset_sample or "").startswith("MC"):
+            sc = "FakeBasicSelStudyTrack"
+            basic_vars["fakeD0Study_Basic_dxyLayerSelTruth"] = HistConf(
+                [
+                    Axis(coll=sc, field="dxy", type="variable", bins=_FAKE_D0_STUDY_SIGNED_DXY_EDGES,
+                         label="d_{0} [cm]"),
+                    Axis(coll=sc, field="layerBin", bins=3, start=3.5, stop=6.5, label="layer bin (6 = 6plus)"),
+                    Axis(coll=sc, field="selBin", bins=3, start=0.5, stop=3.5,
+                         label="track selection (1 cand, 2 cand no e/mu veto, 3 disappearing)"),
+                    Axis(coll=sc, field="truthBin", bins=4, start=-0.5, stop=3.5,
+                         label="truth (0 none, 1 gen e/mu, 2 gen charged, 3 GenJet only)"),
+                ],
+                only_categories=["basic_selection"],
+                variations=False,
+            )
+        return basic_vars
+    key = {"zmumu": "ZMuMu", "zee": "Zee"}[fake_track_control_mode]
+    coll = f"Fake{key}FitTrack"
+    layer_coll = f"Fake{key}LayerStudyTrack"
+
+    def layer_axis(coll):
+        return Axis(coll=coll, field="layerBin", bins=3, start=3.5, stop=6.5, label="layer bin (6 = 6plus)")
+    return {
+        f"fakeD0Study_{key}_absDxyAbsEta": HistConf(
+            [dxy_axis(coll), eta_axis(coll)],
+            only_categories=[f"fake_{fake_track_control_mode}_control"],
+            variations=False,
+        ),
+        f"fakeD0Study_{key}_absDxyAlgo": HistConf(
+            [
+                dxy_axis(coll),
+                # one bin per reco::TrackBase::TrackAlgorithm value (collection fields cannot fill intcat axes)
+                Axis(coll=coll, field="trackOriginalAlgo", bins=30, start=-0.5, stop=29.5,
+                     label="original tracking iteration"),
+            ],
+            only_categories=[f"fake_{fake_track_control_mode}_control"],
+            variations=False,
+        ),
+        # NLayers4/5/6plus, each with its own fake-track mask (layerBin 4, 5, 6)
+        f"fakeD0Study_{key}_absDxyLayerAbsEta": HistConf(
+            [dxy_axis(layer_coll), layer_axis(layer_coll), eta_axis(layer_coll)],
+            only_categories=[f"fake_{fake_track_control_mode}_control"],
+            variations=False,
+        ),
+        f"fakeD0Study_{key}_absDxyLayerAlgo": HistConf(
+            [
+                dxy_axis(layer_coll),
+                layer_axis(layer_coll),
+                Axis(coll=layer_coll, field="trackOriginalAlgo", bins=30, start=-0.5, stop=29.5,
+                     label="original tracking iteration"),
+            ],
+            only_categories=[f"fake_{fake_track_control_mode}_control"],
+            variations=False,
+        ),
+        # signed d0 x layer x track selection (1 candidate, 2 candidate w/o same-flavor veto, 3 disappearing)
+        **({
+            f"fakeD0Study_{key}_dxyLayerSel": HistConf(
+                [
+                    Axis(coll=f"Fake{key}SelStudyTrack", field="dxy", type="variable",
+                         bins=_FAKE_D0_STUDY_SIGNED_DXY_EDGES, label="d_{0} [cm]"),
+                    layer_axis(f"Fake{key}SelStudyTrack"),
+                    Axis(coll=f"Fake{key}SelStudyTrack", field="selBin", bins=3, start=0.5, stop=3.5,
+                         label="track selection (1 cand, 2 cand no same-flavor veto, 3 disappearing)"),
+                ],
+                only_categories=[f"fake_{fake_track_control_mode}_control"],
+                variations=False,
+            ),
+        } if enable_fake_d0_sel_study else {}),
+        # MC only: the same with the truth category (0 fake, 1 gen e/mu, 2 other gen charged, 3 GenJet only)
+        **({
+            f"fakeD0Study_{key}_dxyLayerSelTruth": HistConf(
+                [
+                    Axis(coll=f"Fake{key}SelStudyTrack", field="dxy", type="variable",
+                         bins=_FAKE_D0_STUDY_SIGNED_DXY_EDGES, label="d_{0} [cm]"),
+                    layer_axis(f"Fake{key}SelStudyTrack"),
+                    Axis(coll=f"Fake{key}SelStudyTrack", field="selBin", bins=3, start=0.5, stop=3.5,
+                         label="track selection"),
+                    Axis(coll=f"Fake{key}SelStudyTrack", field="truthBin", bins=4, start=-0.5, stop=3.5,
+                         label="truth (0 none, 1 gen e/mu, 2 gen charged, 3 GenJet only)"),
+                ],
+                only_categories=[f"fake_{fake_track_control_mode}_control"],
+                variations=False,
+            ),
+        } if (enable_fake_d0_sel_study and str(dataset_sample or "").startswith("MC")) else {}),
+        # signed d0 x layer bin (NLayers4/5/6plus), -0.5 <= d0 < 0.5
+        f"fakeD0Study_{key}_dxyLayer": HistConf(
+            [
+                Axis(coll=layer_coll, field="dxy", type="variable", bins=_FAKE_D0_STUDY_SIGNED_DXY_EDGES,
+                     label="d_{0} [cm]"),
+                layer_axis(layer_coll),
+            ],
+            only_categories=[f"fake_{fake_track_control_mode}_control"],
+            variations=False,
+        ),
+        # DISAPPTRKS_DEDX_SCAN only: max/median in 0.05 bins (the working points sit on bin
+        # edges); tracks without retained dE/dx hits carry -1 and land in the first bin.
+        **({
+            f"fakeD0Study_{key}_absDxyLayerDedx": HistConf(
+                [
+                    dxy_axis(layer_coll),
+                    layer_axis(layer_coll),
+                    Axis(coll=layer_coll, field="dedxMaxOverMedianScan", bins=220, start=-1.0, stop=10.0,
+                         label="maximum / median per-hit dE/dx"),
+                ],
+                only_categories=[f"fake_{fake_track_control_mode}_control"],
+                variations=False,
+            ),
+        } if enable_dedx_scan else {}),
+    }
+
+
+fake_d0_study_variables = _fake_d0_study_variables()
+
 skim_cuts = _skim_cuts_for_mode(category_mode, dataset_sample)
+if category_mode == "fake_tracks" and str(dataset_sample or "").startswith("MC") and enable_fake_d0_sel_study:
+    # MC Z controls: the same single-lepton trigger skim the data PDs get
+    skim_cuts = {"zmumu": [single_muon_hlt], "zee": [single_electron_hlt], "basic": [met_hlt]}.get(
+        fake_track_control_mode, skim_cuts)
 skim_output = None
 if category_mode == "high_purity_study":
     if fake_track_control_mode not in ("zmumu", "zee"):
@@ -701,6 +897,8 @@ elif category_mode == "fake_tracks":
         selected_categories = {
             "inclusive": common_categories["inclusive"],
             **fake_track_zmumu_categories,
+            **({n: [cut] for n, cut in fake_trigmatch_study_cuts.items() if n.startswith("fake_zmumu_tm_")}
+               if enable_fake_trigmatch_study else {}),
         }
     elif fake_track_control_mode == "zee":
         active_diagnostic_categories = _categories_with_prefix(
@@ -709,6 +907,8 @@ elif category_mode == "fake_tracks":
         selected_categories = {
             "inclusive": common_categories["inclusive"],
             **fake_track_zee_categories,
+            **({n: [cut] for n, cut in fake_trigmatch_study_cuts.items() if n.startswith("fake_zee_tm_")}
+               if enable_fake_trigmatch_study else {}),
         }
     else:
         selected_categories = {
@@ -962,6 +1162,8 @@ def _variables_for_mode(mode, variables):
         ),
         "zee": ("fakeZeeFitTrack_", "fakeZeeSideband_", "nFakeZeeSideband"),
     }[fake_track_control_mode]
+    if enable_fake_d0_eta_study:
+        fake_track_prefixes = (*fake_track_prefixes, "fakeD0Study_")
     prefixes_by_mode = {
         "muon_pveto": ("nMuon",),
         "electron_pveto": ("nElectron",),
@@ -1945,6 +2147,38 @@ if (
             ),
         ]
 
+_d0_track_table_fields = [
+    # impact parameters
+    "dxy", "dxyErr", "dz", "dzErr", "dxyBS", "dzBS", "dxyClosestPV", "dzClosestPV", "closestPVIdx", "fromPV",
+    # kinematics and fit quality
+    "pt", "eta", "phi", "charge", "trackPtErr", "trackChi2", "trackNdof", "trackNormalizedChi2",
+    "trackAlgo", "trackOriginalAlgo", "isPFcand", "isFromLostTrack", "isHighPurityTrack", "isTightTrack", "pdgId",
+    # hit pattern
+    "layerBin", "hp_trackerLayersWithMeasurement", "hp_pixelLayersWithMeasurement", "hp_nValidPixelHits",
+    "hp_nValidHits", "hp_nValidStripHits", "missingInnerHits", "missingMiddleHits", "missingOuterHits",
+    # dE/dx, isolation, calorimeter
+    "dEdxPixel", "dEdxStrip", "dEdxMaximumOverMedian", "dEdxMedian", "dEdxMaximum", "nRetainedDeDxHits",
+    "pfRelIso03_chg", "pfRelIso03_all", "miniPFRelIso_all", "caloEm", "caloHad", "caloEnergy",
+    "minDRToMaskedEcal",
+    # nearby objects
+    "dRMinJet", "dRMinElectron", "dRMinMuon", "dRMinTauHad", "dRMinVetoElectron", "dRMinLooseMuon",
+    "dRMinTag", "nTagLeptons",
+    # event-level (broadcast per track)
+    "run", "luminosityBlock", "event", "npvs", "npvsGood", "puppiMetPt", "puppiMetPhi",
+    "nMuonAll", "nElectronAll", "nMuonPt26", "nElectronPt25",
+]
+if (
+    enable_fake_d0_track_table
+    and category_mode == "fake_tracks"
+    and fake_track_control_mode in ("zmumu", "zee")
+):
+    _table_key = "ZMuMu" if fake_track_control_mode == "zmumu" else "Zee"
+    sideband_event_columns["common"]["bycategory"].setdefault(
+        f"fake_{fake_track_control_mode}_control", []
+    ).append(
+        ColOut(f"Fake{_table_key}LayerStudyTrack", _d0_track_table_fields, flatten=True, store_size=True)
+    )
+
 # Opt-in per-event GenChargino columns for the signal search region, so a Run 2-style
 # lifetime reweighting (legacy makeDatacards.py's TreeMaker loop) can be computed offline
 # for any target ctau from one source sample. ColOut also stores each event's "weight",
@@ -1956,6 +2190,10 @@ if category_mode == "search_region" and _env_flag("DISAPPTRKS_SEARCH_LIFETIME_CO
         "bycategory": {
             f"disappearing_track_{_layer}": [
                 ColOut("GenChargino", ["ctau", "isDecayed", "Lxy"], flatten=True, store_size=True),
+                # DISAPPTRKS_DEDX_SCAN: every selected track (dE/dx cut off), for an offline
+                # working-point scan; nLayersScan is the count layer_mask bins on.
+                *([ColOut("IsoTrackSearch", ["dedxMaxOverMedianScan", "nLayersScan"], flatten=True,
+                          store_size=True)] if enable_dedx_scan else []),
             ]
             for _layer in ("NLayers4", "NLayers5", "NLayers6plus", "combinedBins")
         },
@@ -2085,6 +2323,9 @@ signal_pileup_bysample = (
 common_inclusive_weights = ["genWeight", "lumi", "XS"]
 if category_mode in ("missing_hits_control", "isr_zmumu", "met_trigger_efficiency"):
     common_inclusive_weights.append(pileup_weight_name)
+if category_mode == "fake_tracks" and enable_fake_d0_sel_study:
+    # d0 selection study on DY MC: pileup-reweighted (MC-only weight; data unaffected)
+    common_inclusive_weights.append(pileup_weight_name)
 if category_mode == "isr_zmumu":
     # Run 2 weightsWithMuonSF in the Z->mumu ISR study: muon tight ID, tight PF isolation and IsoMu24
     # trigger SFs (MUO-POG muon_Z.json via PocketCoffea), MC only, on the two selected Z muons; the
@@ -2203,6 +2444,7 @@ cfg = Configurator(
         **isr_zmumu_variables,
         **met_trigger_efficiency_variables,
         **(fake_sideband_track_variables if enable_fake_sideband_histograms else {}),
+        **fake_d0_study_variables,
         "nIsoTrack": HistConf(
             [
                 Axis(

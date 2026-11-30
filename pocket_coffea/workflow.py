@@ -955,13 +955,14 @@ def _fake_fit_tracks_for_control(
     events,
     control_mask,
     *,
+    layer="NLayers4",
     fiducial_hot_spots=(),
     require_dedx_max_over_median=True,
 ):
     tracks = events.IsoTrack[
         _fake_track_mask(
             events.IsoTrack,
-            layer="NLayers4",
+            layer=layer,
             d0_region="sideband",
             fiducial_hot_spots=fiducial_hot_spots,
             sideband_min=0.0,
@@ -970,8 +971,196 @@ def _fake_fit_tracks_for_control(
         )
     ]
     tracks = ak.with_field(tracks, abs(tracks.dxy), "absDxy")
+    tracks = ak.with_field(tracks, abs(tracks.eta), "absEta")
     control_track_mask, _ = ak.broadcast_arrays(control_mask, tracks.pt)
     return tracks[control_track_mask]
+
+
+
+def _fake_trigmatch_study_counts(events, *, control, fiducial_hot_spots, require_dedx_max_over_median):
+    """Z-control event counts with and without the tag trigger-object match (DISAPPTRKS_FAKE_TRIGMATCH_STUDY).
+
+    Returns {field: int array}. zmumu: match = nominal tags (matchedIsoMu24 on both), nomatch = matchedIsoMu24 forced
+    True. zee: match = electrons with matchedSingleElectron attached (add_electron_derived_fields), nomatch = without
+    the field (the current fake_tracks behaviour). Core = >=1 disappearing track |d0|<0.02, sb = 0.05<=|d0|<0.5.
+    """
+    if control == "zmumu":
+        muons = events.Muon
+        variants = {
+            "match": _z_to_mumu_control_mask(events, muons),
+            "nomatch": _z_to_mumu_control_mask(
+                events, ak.with_field(muons, ak.ones_like(muons.pt, dtype=bool), "matchedIsoMu24")
+            ),
+        }
+    else:
+        electrons = events.Electron
+        if "matchedSingleElectron" in electrons.fields:
+            electrons = ak.without_field(electrons, "matchedSingleElectron")
+        variants = {
+            "match": _z_to_ee_control_mask(events, add_electron_derived_fields(events)),
+            "nomatch": _z_to_ee_control_mask(events, electrons),
+        }
+    bases = {
+        region: _fake_track_base_mask_with_fiducial(
+            events.IsoTrack, d0_region=d0_region, fiducial_hot_spots=fiducial_hot_spots
+        )
+        for region, d0_region in (("core", "signal"), ("sb", "sideband"))
+    }
+    out = {}
+    for variant, mask in variants.items():
+        out[f"nFakeTM_{control}_{variant}_control"] = ak.values_astype(mask, np.int64)
+        for region, base in bases.items():
+            for layer in PVETO_LAYERS:
+                n = _fake_track_count_for_control(
+                    events, mask, layer=layer, d0_region="signal" if region == "core" else "sideband",
+                    fiducial_hot_spots=fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median, base_mask=base,
+                )
+                out[f"nFakeTM_{control}_{variant}_{region}_{layer}"] = ak.values_astype(n >= 1, np.int64)
+    return out
+
+def _fake_layer_study_tracks_for_control(
+    events,
+    control_mask,
+    *,
+    fiducial_hot_spots=(),
+    require_dedx_max_over_median=True,
+):
+    """NLayers4/5/6plus fit tracks (0 <= |d0| < 0.5) in one collection, with layerBin = 4, 5, 6.
+
+    Each layer bin uses its own fake-track mask (its own dE/dx working point), as the
+    per-layer sideband counts do.  Filled only with DISAPPTRKS_FAKE_D0_ETA_STUDY=1.
+    """
+
+    parts = []
+    for layer, number in (("NLayers4", 4), ("NLayers5", 5), ("NLayers6plus", 6)):
+        tracks = _fake_fit_tracks_for_control(
+            events,
+            control_mask,
+            layer=layer,
+            fiducial_hot_spots=fiducial_hot_spots,
+            require_dedx_max_over_median=require_dedx_max_over_median,
+        )
+        parts.append(ak.with_field(tracks, ak.ones_like(tracks.pt) * number, "layerBin"))
+    tracks = ak.concatenate(parts, axis=1)
+    if "dEdxMaximumOverMedian" in tracks.fields:
+        tracks = _with_dedx_scan_fields(tracks)
+    return tracks
+
+
+def _with_dedx_scan_fields(tracks):
+    """Add the DISAPPTRKS_DEDX_SCAN fields: max/median with -1 for tracks without retained
+    dE/dx hits (they always fail the cut), and the layer count :func:`layer_mask` bins on."""
+
+    layers = tracks.hp_nValidTrackerHits
+    if "hp_trackerLayersWithMeasurement" in tracks.fields:
+        layers = tracks.hp_trackerLayersWithMeasurement
+    tracks = ak.with_field(
+        tracks, ak.fill_none(tracks.dEdxMaximumOverMedian, -1.0), "dedxMaxOverMedianScan"
+    )
+    return ak.with_field(tracks, layers, "nLayersScan")
+
+
+D0_TRACK_TABLE_DEDX_FIELDS = ("dEdxMaximumOverMedian", "dEdxMedian", "dEdxMaximum", "nRetainedDeDxHits")
+
+
+def _with_d0_track_table_fields(events, tracks, tags):
+    """Per-track/per-event fields for the DISAPPTRKS_FAKE_D0_TRACK_TABLE column output.
+
+    Event-level quantities are broadcast onto each track so the flattened table is self-contained.
+    ``tags`` are the two Z tag leptons of the control region.
+    """
+
+    def per_track(values):
+        return ak.broadcast_arrays(values, tracks.pt)[0]
+
+    fields = {
+        "dRMinTag": minimum_delta_r(tracks, tags),
+        "nTagLeptons": per_track(ak.num(tags)),
+        "run": per_track(events.run),
+        "luminosityBlock": per_track(events.luminosityBlock),
+        "event": per_track(events.event),
+        "npvs": per_track(events.PV.npvs),
+        "npvsGood": per_track(events.PV.npvsGood),
+        "puppiMetPt": per_track(events.PuppiMET.pt),
+        "puppiMetPhi": per_track(events.PuppiMET.phi),
+        "nMuonAll": per_track(ak.num(events.Muon)),
+        "nElectronAll": per_track(ak.num(events.Electron)),
+        # legacy Run 2 counted ALL muons (electrons) above the tag pT threshold, any ID
+        "nMuonPt26": per_track(ak.sum(events.Muon.pt > 26.0, axis=1)),
+        "nElectronPt25": per_track(ak.sum(events.Electron.pt > 25.0, axis=1)),
+    }
+    for field in D0_TRACK_TABLE_DEDX_FIELDS:
+        if field not in tracks.fields:
+            fields[field] = ak.ones_like(tracks.pt) * -1.0
+    for field, values in fields.items():
+        tracks = ak.with_field(tracks, values, field)
+    return tracks
+
+
+_TRUTH_CHARGED_HADRONS = (211, 321, 2212, 3112, 3222, 3312, 3334)
+
+
+def _track_truth_bin(events, tracks):
+    """MC truth category per track: 1 gen e/mu, 2 other gen charged particle, 3 GenJet only, 0 none (fake)."""
+    gen = events.GenPart
+    apid = abs(gen.pdgId)
+    stable = gen.status == 1
+    leptons = stable & ((apid == 11) | (apid == 13))
+    hadrons = stable & ak.zeros_like(apid, dtype=bool)
+    for pid in _TRUTH_CHARGED_HADRONS:
+        hadrons = hadrons | (stable & (apid == pid))
+    dr_lep = minimum_delta_r(tracks, gen, leptons)
+    dr_had = minimum_delta_r(tracks, gen, hadrons)
+    dr_jet = minimum_delta_r(tracks, events.GenJet, events.GenJet.pt > 20.0)
+    truth = ak.zeros_like(tracks.pt, dtype=np.int64)
+    truth = ak.where((dr_jet >= 0.0) & (dr_jet < 0.1), 3, truth)
+    truth = ak.where((dr_had >= 0.0) & (dr_had < 0.02), 2, truth)
+    truth = ak.where((dr_lep >= 0.0) & (dr_lep < 0.02), 1, truth)
+    return truth
+
+
+def _fake_selection_study_tracks_for_control(
+    events,
+    control_mask,
+    *,
+    control,
+    fiducial_hot_spots=(),
+    require_dedx_max_over_median=True,
+):
+    """Z-control tracks (0 <= |d0| < 0.5) for three track selections x three layer bins, one collection.
+
+    selBin 1 candidate, 2 candidate without the control's same-flavor lepton veto, 3 disappearing (default).
+    layerBin 4, 5, 6 (= 6plus), each with its own highPurity/dE/dx layer cut. A track can appear in several
+    selBins (they are nested: 3 is a subset of 1, 1 of 2). Filled only with DISAPPTRKS_FAKE_D0_SEL_STUDY=1.
+    """
+
+    tracks = events.IsoTrack
+    if "GenPart" in events.fields and "GenJet" in events.fields:
+        tracks = ak.with_field(tracks, _track_truth_bin(events, tracks), "truthBin")
+    selections = {
+        1: dict(apply_calo_cut=False, apply_outer_hits_cut=False),
+        2: dict(apply_calo_cut=False, apply_outer_hits_cut=False,
+                **({"apply_muon_veto": False} if control == "zmumu"
+                   else {"apply_electron_veto": False} if control == "zee"
+                   else {"apply_electron_veto": False, "apply_muon_veto": False})),
+        3: {},
+    }
+    control_track_mask, _ = ak.broadcast_arrays(control_mask, tracks.pt)
+    parts = []
+    for sel_bin, switches in selections.items():
+        base = fake_track_base_mask(tracks, d0_region="sideband", sideband_min=0.0, sideband_max=0.5, **switches)
+        if fiducial_hot_spots:
+            base = base & _outside_fiducial_hot_spots(tracks, fiducial_hot_spots)
+        for layer, number in (("NLayers4", 4), ("NLayers5", 5), ("NLayers6plus", 6)):
+            mask = base & fake_track_layer_cut(
+                tracks, layer=layer, require_dedx_max_over_median=require_dedx_max_over_median
+            ) & control_track_mask
+            selected = tracks[mask]
+            selected = ak.with_field(selected, ak.ones_like(selected.pt) * number, "layerBin")
+            selected = ak.with_field(selected, ak.ones_like(selected.pt) * sel_bin, "selBin")
+            parts.append(selected)
+    return ak.concatenate(parts, axis=1)
 
 
 def _fake_sideband_tracks_for_control(
@@ -1436,6 +1625,46 @@ class DisappTrksProcessor(BaseProcessorABC):
         except Exception:
             return os.environ.get(
                 "DISAPPTRKS_ENABLE_FAKE_SIDEBAND_HISTOGRAMS", "1"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _fake_d0_eta_study_enabled(self):
+        try:
+            return bool(self.params.disapptrks.fake_d0_eta_study)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_FAKE_D0_ETA_STUDY", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _dedx_scan_enabled(self):
+        try:
+            return bool(self.params.disapptrks.dedx_scan)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_DEDX_SCAN", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _fake_d0_track_table_enabled(self):
+        try:
+            return bool(self.params.disapptrks.fake_d0_track_table)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_FAKE_D0_TRACK_TABLE", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _fake_trigmatch_study_enabled(self):
+        try:
+            return bool(self.params.disapptrks.fake_trigmatch_study)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_FAKE_TRIGMATCH_STUDY", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _fake_d0_sel_study_enabled(self):
+        try:
+            return bool(self.params.disapptrks.fake_d0_sel_study)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_FAKE_D0_SEL_STUDY", "0"
             ).lower() in ("1", "true", "yes", "on")
 
     def _fake_track_dedx_cut_enabled(self):
@@ -2192,7 +2421,7 @@ class DisappTrksProcessor(BaseProcessorABC):
             # one of those masks -- other category modes may not carry the
             # `IsoTrackDeDxHit` branch.
             self._attach_lepton_background_dedx_fields()
-        if self._search_dedx_cut_enabled() and self._mode_enabled(
+        if (self._search_dedx_cut_enabled() or self._dedx_scan_enabled()) and self._mode_enabled(
             "signal_acceptance", "search_region", "missing_hits_control"
         ):
             # Attach dE/dx summaries before IsoTrackIsolated/IsoTrackCandidate
@@ -2239,8 +2468,14 @@ class DisappTrksProcessor(BaseProcessorABC):
         self.events["IsoTrackProbe"] = self.events.IsoTrack[
             base_probe_track_mask(self.events.IsoTrack)
         ]
-        isolated_mask = isolated_track_selection_mask(self.events.IsoTrack)
-        candidate_mask = candidate_track_selection_mask(self.events.IsoTrack)
+        # Pass the dE/dx flag explicitly: the default (True) is only a no-op while the
+        # dE/dx summary fields are absent, and DISAPPTRKS_DEDX_SCAN attaches them with the cut off.
+        isolated_mask = isolated_track_selection_mask(
+            self.events.IsoTrack, require_dedx_max_over_median=self._search_dedx_cut_enabled()
+        )
+        candidate_mask = candidate_track_selection_mask(
+            self.events.IsoTrack, require_dedx_max_over_median=self._search_dedx_cut_enabled()
+        )
         if search_fiducial_mask is not None:
             isolated_mask = isolated_mask & search_fiducial_mask
             candidate_mask = candidate_mask & search_fiducial_mask
@@ -2678,6 +2913,8 @@ class DisappTrksProcessor(BaseProcessorABC):
                 search_no_high_purity_mask & search_fiducial_mask
             )
         self.events["IsoTrackSearch"] = self.events.IsoTrack[search_mask]
+        if self._dedx_scan_enabled() and "dEdxMaximumOverMedian" in self.events.IsoTrackSearch.fields:
+            self.events["IsoTrackSearch"] = _with_dedx_scan_fields(self.events.IsoTrackSearch)
         self.events["IsoTrackSearchNoHighPurity"] = self.events.IsoTrack[
             search_no_high_purity_mask
         ]
@@ -3037,6 +3274,7 @@ class DisappTrksProcessor(BaseProcessorABC):
         both running under a combined ``muon_backgrounds``/``egamma_backgrounds``/
         ``all`` category mode).
         """
+        self._apply_dedx_working_point()
         if "dEdxMaximumOverMedian" in self.events.IsoTrack.fields:
             return
         tracks = ak.with_field(
@@ -3047,6 +3285,47 @@ class DisappTrksProcessor(BaseProcessorABC):
         grouped_hits = _dedx_hits_grouped_by_track(self.events, tracks)
         self.events["IsoTrack"] = _dedx_track_summaries(tracks, grouped_hits)
 
+    def _apply_dedx_working_point(self):
+        """DISAPPTRKS_DEDX_MAX_OVER_MEDIAN: overwrite the NLayers4/NLayers5 max/median working points in
+        selections.PROBE_TRACK_DEDX_MAX_OVER_MEDIAN (read by every dE/dx cut) on the worker, before any mask
+        is built. A no-op when unset."""
+        try:
+            wp = self.params.disapptrks.dedx_max_over_median
+        except Exception:
+            wp = None
+        if not wp:
+            return
+        new = {k: float(v) for k, v in dict(wp).items()}
+        # config.py registers disapptrks.selections with cloudpickle.register_pickle_by_value, so the selection
+        # functions shipped with the processor carry their own copy of the module globals: update the dict every
+        # reachable selection function actually reads, not only sys.modules' copy.
+        seen = set()
+        tables = []
+
+        def visit(namespace, depth):
+            if id(namespace) in seen or depth > 3:
+                return
+            seen.add(id(namespace))
+            table = namespace.get("PROBE_TRACK_DEDX_MAX_OVER_MEDIAN")
+            if isinstance(table, dict):
+                table.update(new)
+                tables.append(table)
+            for value in list(namespace.values()):
+                inner = getattr(value, "__globals__", None)
+                if isinstance(inner, dict):
+                    visit(inner, depth + 1)
+
+        visit(globals(), 0)
+        # disapptrks is importable on the login node but not on the condor workers (shipped by value only)
+        try:
+            import disapptrks.selections as _selections
+        except ImportError:
+            _selections = None
+        if _selections is not None:
+            visit(vars(_selections), 0)
+        if not tables:
+            raise RuntimeError("DISAPPTRKS_DEDX_MAX_OVER_MEDIAN set but no PROBE_TRACK_DEDX_MAX_OVER_MEDIAN table found")
+
     def _attach_fake_track_dedx_fields(self):
         self._attach_dedx_track_summary_fields()
 
@@ -3055,7 +3334,7 @@ class DisappTrksProcessor(BaseProcessorABC):
 
     def _count_fake_track_fields(self, *, controls=("basic", "zmumu", "zee")):
         require_dedx_max_over_median = self._fake_track_dedx_cut_enabled()
-        if require_dedx_max_over_median:
+        if require_dedx_max_over_median or self._dedx_scan_enabled():
             self._attach_fake_track_dedx_fields()
         fake_fiducial_hot_spots = self._lepton_fiducial_hot_spots("electron", "muon")
         fake_basic3hits_d0_signal = self.events.IsoTrack[
@@ -3084,8 +3363,29 @@ class DisappTrksProcessor(BaseProcessorABC):
         )
 
         if "basic" in controls:
+            # MC-only truth study of basic-selection tracks (never built for data: the basic-selection
+            # d0 signal region is the blinded search region). Restricted to basic_selection by the histogram.
+            if self._fake_d0_sel_study_enabled() and "GenPart" in self.events.fields:
+                self.events["FakeBasicSelStudyTrack"] = _fake_selection_study_tracks_for_control(
+                    self.events,
+                    ak.ones_like(self.events.event, dtype=bool),
+                    control="basic",
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                )
             self.events["nFakeBasic3HitsD0Signal"] = ak.num(fake_basic3hits_d0_signal)
             self.events["nFakeBasic3HitsD0Sideband"] = ak.num(fake_basic3hits_d0_sideband)
+            # Sideband only (blind): eta mix of basic-selection fakes vs the Z controls,
+            # filled only with DISAPPTRKS_FAKE_D0_ETA_STUDY=1.
+            self.events["FakeBasicSidebandTrack"] = ak.with_field(
+                ak.with_field(
+                    fake_basic3hits_d0_sideband,
+                    abs(fake_basic3hits_d0_sideband.dxy),
+                    "absDxy",
+                ),
+                abs(fake_basic3hits_d0_sideband.eta),
+                "absEta",
+            )
             for layer in (*PVETO_LAYERS, "combinedBins"):
                 self.events[f"nFakeControl_{layer}"] = ak.num(
                     self.events.IsoTrack[
@@ -3103,6 +3403,12 @@ class DisappTrksProcessor(BaseProcessorABC):
             self.events["nFakeZMuMuControl"] = ak.values_astype(
                 fake_zmumu_control, np.int64
             )
+            if self._fake_trigmatch_study_enabled():
+                for _name, _count in _fake_trigmatch_study_counts(
+                    self.events, control="zmumu", fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                ).items():
+                    self.events[_name] = _count
             self.events["FakeZMuMuDiag"] = ak.zip(
                 _z_to_mumu_control_diagnostics(
                     self.events,
@@ -3117,6 +3423,27 @@ class DisappTrksProcessor(BaseProcessorABC):
                 fiducial_hot_spots=fake_fiducial_hot_spots,
                 require_dedx_max_over_median=require_dedx_max_over_median,
             )
+            if self._fake_d0_sel_study_enabled():
+                self.events["FakeZMuMuSelStudyTrack"] = _fake_selection_study_tracks_for_control(
+                    self.events,
+                    fake_zmumu_control,
+                    control="zmumu",
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                )
+            if self._fake_d0_eta_study_enabled():
+                self.events["FakeZMuMuLayerStudyTrack"] = _fake_layer_study_tracks_for_control(
+                    self.events,
+                    fake_zmumu_control,
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                )
+                if self._fake_d0_track_table_enabled():
+                    self.events["FakeZMuMuLayerStudyTrack"] = _with_d0_track_table_fields(
+                        self.events,
+                        self.events["FakeZMuMuLayerStudyTrack"],
+                        self.events.Muon[muon_tag_mask(self.events.Muon)],
+                    )
             for layer in (*PVETO_LAYERS, "combinedBins"):
                 self.events[f"FakeZMuMuSidebandTrack_{layer}"] = (
                     _fake_sideband_tracks_for_control(
@@ -3151,6 +3478,12 @@ class DisappTrksProcessor(BaseProcessorABC):
         if "zee" in controls:
             fake_zee_control = _z_to_ee_control_mask(self.events, self.events.Electron)
             self.events["nFakeZeeControl"] = ak.values_astype(fake_zee_control, np.int64)
+            if self._fake_trigmatch_study_enabled():
+                for _name, _count in _fake_trigmatch_study_counts(
+                    self.events, control="zee", fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                ).items():
+                    self.events[_name] = _count
             self.events["FakeZeeDiag"] = ak.zip(
                 _z_to_ee_control_diagnostics(
                     self.events,
@@ -3165,6 +3498,27 @@ class DisappTrksProcessor(BaseProcessorABC):
                 fiducial_hot_spots=fake_fiducial_hot_spots,
                 require_dedx_max_over_median=require_dedx_max_over_median,
             )
+            if self._fake_d0_sel_study_enabled():
+                self.events["FakeZeeSelStudyTrack"] = _fake_selection_study_tracks_for_control(
+                    self.events,
+                    fake_zee_control,
+                    control="zee",
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                )
+            if self._fake_d0_eta_study_enabled():
+                self.events["FakeZeeLayerStudyTrack"] = _fake_layer_study_tracks_for_control(
+                    self.events,
+                    fake_zee_control,
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                )
+                if self._fake_d0_track_table_enabled():
+                    self.events["FakeZeeLayerStudyTrack"] = _with_d0_track_table_fields(
+                        self.events,
+                        self.events["FakeZeeLayerStudyTrack"],
+                        self.events.Electron[_z_electron_tag_mask(self.events.Electron, pt_min=25.0)],
+                    )
             for layer in (*PVETO_LAYERS, "combinedBins"):
                 self.events[f"FakeZeeSidebandTrack_{layer}"] = (
                     _fake_sideband_tracks_for_control(

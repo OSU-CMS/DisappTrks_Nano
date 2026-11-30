@@ -1356,6 +1356,19 @@ fake_track_cuts = {
     ),
 }
 
+# DISAPPTRKS_FAKE_TRIGMATCH_STUDY: Z-control counts with/without the tag trigger-object match (selected in config.py).
+fake_trigmatch_study_cuts = {}
+for _ctrl in ("zmumu", "zee"):
+    for _variant in ("match", "nomatch"):
+        _name = f"fake_{_ctrl}_tm_{_variant}_control"
+        fake_trigmatch_study_cuts[_name] = _make_count_cut(_name, f"nFakeTM_{_ctrl}_{_variant}_control")
+        for _region in ("core", "sb"):
+            for _layer in PVETO_LAYERS:
+                _name = f"fake_{_ctrl}_tm_{_variant}_{_region}_{_layer}"
+                fake_trigmatch_study_cuts[_name] = _make_count_cut(
+                    _name, f"nFakeTM_{_ctrl}_{_variant}_{_region}_{_layer}"
+                )
+
 for layer in (*PVETO_LAYERS, "combinedBins"):
     fake_track_cuts[f"fake_control_{layer}"] = _make_count_cut(
         f"fake_control_{layer}",

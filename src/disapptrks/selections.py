@@ -1468,6 +1468,10 @@ def fake_track_base_mask(
     pt_min: float = 55.0,
     sideband_min: float = 0.05,
     sideband_max: float = 0.50,
+    apply_calo_cut: bool = True,
+    apply_outer_hits_cut: bool = True,
+    apply_electron_veto: bool = True,
+    apply_muon_veto: bool = True,
 ):
     """Fake-track control selection minus the layer/high-purity/dE/dx term.
 
@@ -1499,10 +1503,10 @@ def fake_track_base_mask(
         & (tracks.pfRelIso03_chg < 0.05)
         & (abs(tracks.dz) < 0.5)
         & ((tracks.dRMinJet < 0.0) | (tracks.dRMinJet > 0.5))
-        & (tracks.caloEnergy < 10.0)
-        & (tracks.missingOuterHits >= 3)
-        & ((tracks.dRMinElectron < 0.0) | (tracks.dRMinElectron > 0.15))
-        & ((tracks.dRMinMuon < 0.0) | (tracks.dRMinMuon > 0.15))
+        & ((tracks.caloEnergy < 10.0) if apply_calo_cut else True)
+        & ((tracks.missingOuterHits >= 3) if apply_outer_hits_cut else True)
+        & (((tracks.dRMinElectron < 0.0) | (tracks.dRMinElectron > 0.15)) if apply_electron_veto else True)
+        & (((tracks.dRMinMuon < 0.0) | (tracks.dRMinMuon > 0.15)) if apply_muon_veto else True)
         & ((tracks.dRMinTauHad < 0.0) | (tracks.dRMinTauHad > 0.15))
         & d0_mask
     )
