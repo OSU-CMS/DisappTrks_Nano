@@ -1834,8 +1834,18 @@ def apply_hit_drop_correction(events, tracks, probabilities):
 
     ``probabilities`` holds P0, P_TOB, P_preTOB, P_postTOB. The uncorrected
     counts are kept as ``missingMiddleHitsRaw``/``missingOuterHitsRaw``.
+
+    Idempotent: if the tracks were already corrected (the ``*Raw`` fields exist),
+    the correction is redone from the raw counts instead of on top of the
+    corrected ones. PocketCoffea restores only calibrated collections between
+    shape-variation passes, so IsoTrack reaches every pass after the nominal one
+    already corrected (2026-12-01: double drop biased the syst_v1 shape variations).
     """
     import awkward as ak
+
+    if "missingOuterHitsRaw" in tracks.fields:
+        tracks = ak.with_field(tracks, tracks.missingMiddleHitsRaw, "missingMiddleHits")
+        tracks = ak.with_field(tracks, tracks.missingOuterHitsRaw, "missingOuterHits")
 
     counts = ak.num(tracks)
     flat = ak.flatten(tracks)
