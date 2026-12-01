@@ -289,6 +289,10 @@ enable_fake_sideband_histograms = os.environ.get(
 enable_fake_d0_eta_study = os.environ.get(
     "DISAPPTRKS_FAKE_D0_ETA_STUDY", "0"
 ).lower() in ("1", "true", "yes", "on")
+# E_calo systematic study (2026-12-01): Z->mumu control probe tracks without the E_calo cut (fake_tracks, zmumu).
+enable_ecalo_study = os.environ.get(
+    "DISAPPTRKS_ECALO_STUDY", "0"
+).lower() in ("1", "true", "yes", "on")
 # Z-control signed d0 x layer x track selection (candidate / candidate without same-flavor veto / disappearing).
 enable_fake_d0_sel_study = os.environ.get(
     "DISAPPTRKS_FAKE_D0_SEL_STUDY", "0"
@@ -409,6 +413,7 @@ parameters["disapptrks"] = {
     "fake_d0_eta_study": enable_fake_d0_eta_study,
     "fake_d0_track_table": enable_fake_d0_track_table,
     "fake_d0_sel_study": enable_fake_d0_sel_study,
+    "ecalo_study": enable_ecalo_study,
     "fake_trigmatch_study": enable_fake_trigmatch_study,
     "dedx_scan": enable_dedx_scan,
     "dedx_max_over_median": dedx_max_over_median,
@@ -630,6 +635,29 @@ def _fake_d0_study_variables():
 
 
 fake_d0_study_variables = _fake_d0_study_variables()
+if enable_ecalo_study and category_mode == "fake_tracks" and fake_track_control_mode == "zmumu":
+    # E_calo systematic study (legacy ECaloSystematic): see workflow._ecalo_study_tracks_for_control.
+    _ec = "FakeZMuMuECaloStudyTrack"
+    _ec_layer = Axis(coll=_ec, field="layerBin", bins=3, start=3.5, stop=6.5, label="layer bin (6 = 6plus)")
+    _ec_variant = Axis(coll=_ec, field="variant", bins=2, start=0.5, stop=2.5,
+                       label="selection (1 current: highPurity + dE/dx, 2 dissertation)")
+    fake_d0_study_variables.update({
+        "ecaloStudy_ZMuMu_caloEnergy": HistConf(
+            [Axis(coll=_ec, field="caloEnergy", bins=100, start=0.0, stop=100.0,
+                  label="E_{calo} (pileup-subtracted) [GeV]"), _ec_layer, _ec_variant],
+            only_categories=["fake_zmumu_control"], variations=False,
+        ),
+        "ecaloStudy_ZMuMu_caloRaw": HistConf(
+            [Axis(coll=_ec, field="caloRaw", bins=100, start=0.0, stop=100.0,
+                  label="raw calo-jet energy (EM + HAD) [GeV]"), _ec_layer, _ec_variant],
+            only_categories=["fake_zmumu_control"], variations=False,
+        ),
+        "ecaloStudy_ZMuMu_caloEnergyVsNPV": HistConf(
+            [Axis(coll=_ec, field="caloEnergy", bins=50, start=0.0, stop=50.0, label="E_{calo} [GeV]"),
+             Axis(coll=_ec, field="nPV", bins=16, start=0.0, stop=80.0, label="N_{PV}"), _ec_layer, _ec_variant],
+            only_categories=["fake_zmumu_control"], variations=False,
+        ),
+    })
 
 skim_cuts = _skim_cuts_for_mode(category_mode, dataset_sample)
 if category_mode == "fake_tracks" and str(dataset_sample or "").startswith("MC") and enable_fake_d0_sel_study:
@@ -1174,6 +1202,8 @@ def _variables_for_mode(mode, variables):
     }[fake_track_control_mode]
     if enable_fake_d0_eta_study:
         fake_track_prefixes = (*fake_track_prefixes, "fakeD0Study_")
+    if enable_ecalo_study:
+        fake_track_prefixes = (*fake_track_prefixes, "ecaloStudy_")
     prefixes_by_mode = {
         "muon_pveto": ("nMuon",),
         "electron_pveto": ("nElectron",),
@@ -2209,6 +2239,17 @@ if category_mode == "search_region" and _env_flag("DISAPPTRKS_SEARCH_LIFETIME_CO
             for _layer in ("NLayers4", "NLayers5", "NLayers6plus", "combinedBins")
         },
     }
+# Debug, opt-in (2026-12-01): per-event MET-no-mu of the selected signal events in every variation pass, to check
+# that the shape variations (e.g. the e/gamma/tau energy scales) really move MET in selected events.
+if category_mode == "search_region" and _env_flag("DISAPPTRKS_SEARCH_MET_COLUMNS"):
+    _signal_columns = sideband_event_columns["bysample"].setdefault(
+        "SIGNAL_Chargino", {"inclusive": [], "bycategory": {}}
+    )
+    for _cat in ("basic_selection", *(f"disappearing_track_{_l}" for _l in ("NLayers4", "NLayers5", "NLayers6plus", "combinedBins"))):
+        _signal_columns["bycategory"].setdefault(_cat, []).append(
+            ColOut("MetNoMu", ["pt", "phi"], flatten=False, store_size=False)
+        )
+
 if category_mode == "search_region" and search_missing_outer_columns:
     _signal_columns = sideband_event_columns["bysample"].setdefault(
         "SIGNAL_Chargino", {"inclusive": [], "bycategory": {}}
@@ -2334,8 +2375,8 @@ signal_pileup_bysample = (
 common_inclusive_weights = ["genWeight", "lumi", "XS"]
 if category_mode in ("missing_hits_control", "isr_zmumu", "met_trigger_efficiency"):
     common_inclusive_weights.append(pileup_weight_name)
-if category_mode == "fake_tracks" and enable_fake_d0_sel_study:
-    # d0 selection study on DY MC: pileup-reweighted (MC-only weight; data unaffected)
+if category_mode == "fake_tracks" and (enable_fake_d0_sel_study or enable_ecalo_study):
+    # d0 selection study / E_calo study on DY MC: pileup-reweighted (MC-only weight; data unaffected)
     common_inclusive_weights.append(pileup_weight_name)
 if category_mode == "isr_zmumu":
     # Run 2 weightsWithMuonSF in the Z->mumu ISR study: muon tight ID, tight PF isolation and IsoMu24

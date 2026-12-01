@@ -1132,6 +1132,43 @@ def _track_truth_bin(events, tracks):
     return truth
 
 
+def _ecalo_study_tracks_for_control(
+    events,
+    control_mask,
+    *,
+    fiducial_hot_spots=(),
+    require_dedx_max_over_median=True,
+):
+    """E_calo systematic (legacy ECaloSystematic, ZtoMuMuDisTrkNLayers4NoECaloCut): Z-control probe tracks passing the
+    full disappearing-track selection with the E_calo cut removed, |d0| < 0.02 cm, per layer bin. Mostly fake tracks.
+
+    variant 1: current selection (highPurity + max/median dE/dx at the configured WP); variant 2: the dissertation
+    selection (neither), to reproduce the legacy numbers. Fields: caloEnergy (pileup-subtracted, the cut variable),
+    caloRaw (caloEm + caloHad, the raw calo-jet energy the legacy Run 3 measurement used), layerBin (4, 5, 6 = 6plus),
+    variant, nPV (PV.npvsGood). Filled only with DISAPPTRKS_ECALO_STUDY=1.
+    """
+
+    tracks = events.IsoTrack
+    tracks = ak.with_field(tracks, tracks.caloEm + tracks.caloHad, "caloRaw")
+    npv, _ = ak.broadcast_arrays(events.PV.npvsGood, tracks.pt)
+    tracks = ak.with_field(tracks, npv, "nPV")
+    control_track_mask, _ = ak.broadcast_arrays(control_mask, tracks.pt)
+    base = fake_track_base_mask(tracks, d0_region="signal", apply_calo_cut=False)
+    if fiducial_hot_spots:
+        base = base & _outside_fiducial_hot_spots(tracks, fiducial_hot_spots)
+    parts = []
+    for variant, (high_purity, dedx) in ((1, (True, require_dedx_max_over_median)), (2, (False, False))):
+        for layer, number in (("NLayers4", 4), ("NLayers5", 5), ("NLayers6plus", 6)):
+            mask = base & fake_track_layer_cut(
+                tracks, layer=layer, require_high_purity=high_purity, require_dedx_max_over_median=dedx
+            ) & control_track_mask
+            selected = tracks[mask]
+            selected = ak.with_field(selected, ak.ones_like(selected.pt) * number, "layerBin")
+            selected = ak.with_field(selected, ak.ones_like(selected.pt) * variant, "variant")
+            parts.append(selected)
+    return ak.concatenate(parts, axis=1)
+
+
 def _fake_selection_study_tracks_for_control(
     events,
     control_mask,
@@ -1673,6 +1710,14 @@ class DisappTrksProcessor(BaseProcessorABC):
         except Exception:
             return os.environ.get(
                 "DISAPPTRKS_FAKE_TRIGMATCH_STUDY", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _ecalo_study_enabled(self):
+        try:
+            return bool(self.params.disapptrks.ecalo_study)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_ECALO_STUDY", "0"
             ).lower() in ("1", "true", "yes", "on")
 
     def _fake_d0_sel_study_enabled(self):
@@ -3447,6 +3492,13 @@ class DisappTrksProcessor(BaseProcessorABC):
                 fiducial_hot_spots=fake_fiducial_hot_spots,
                 require_dedx_max_over_median=require_dedx_max_over_median,
             )
+            if self._ecalo_study_enabled():
+                self.events["FakeZMuMuECaloStudyTrack"] = _ecalo_study_tracks_for_control(
+                    self.events,
+                    fake_zmumu_control,
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                )
             if self._fake_d0_sel_study_enabled():
                 self.events["FakeZMuMuSelStudyTrack"] = _fake_selection_study_tracks_for_control(
                     self.events,
