@@ -9,12 +9,17 @@ def delta_phi(phi1, phi2):
     return np.arctan2(np.sin(phi1 - phi2), np.cos(phi1 - phi2))
 
 
-def met_no_mu_minus_lepton(events, leptons, *, flavor: str):
+def met_no_mu_minus_lepton(events, leptons, *, flavor: str, visible_pt: float = 0.0):
     """Return legacy MET-no-muon-minus-one for a selected lepton tag.
 
     ``MetNoMu`` already treats every muon as invisible, so a muon tag must not
     be added a second time. Visible electron and tau tags still need to be
     added to the stored no-muon MET vector.
+
+    ``visible_pt`` > 0 gives the legacy "scaled down" variant used for the lepton
+    background systematic: the unreconstructed lepton is assumed to leave
+    ``visible_pt`` GeV of visible momentum, i.e. only (pT - visible_pt) along its
+    direction is added (clipped at 0). Muons are unaffected.
     """
     import awkward as ak
 
@@ -28,6 +33,8 @@ def met_no_mu_minus_lepton(events, leptons, *, flavor: str):
     tag_phi = ak.fill_none(tag.phi, 0.0)
     met_x = events.MetNoMu.pt * np.cos(events.MetNoMu.phi)
     met_y = events.MetNoMu.pt * np.sin(events.MetNoMu.phi)
+    if visible_pt:
+        tag_pt = np.maximum(tag_pt - visible_pt, 0.0)
     met_x = met_x + tag_pt * np.cos(tag_phi)
     met_y = met_y + tag_pt * np.sin(tag_phi)
     return np.sqrt(met_x * met_x + met_y * met_y), np.arctan2(met_y, met_x)

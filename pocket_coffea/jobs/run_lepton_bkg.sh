@@ -9,6 +9,10 @@
 #   W3=1                         electron_pveto / muon_pveto also fill the W3 lepton-veto-SF counts, tag ..._w3_v1
 #   SMOKE=1                      1 file, iterative executor, tag suffix _smoke (check a new setup first)
 #   SCALEOUT_MAX=100             cap on dask workers
+#   AN_HISTS=1                   also fill the opt-in AN-figure histograms: P_veto KS (*_pveto,
+#                                DISAPPTRKS_PVETO_KS_HISTOGRAMS) and scaled-down MET (electron/tau pmiss_poffline,
+#                                DISAPPTRKS_SCALED_MET_HISTOGRAMS); every other histogram is unchanged
+#   TAG_SUFFIX=_anhists          appended to every output tag: use it to rerun periods whose output already exists
 # Output: pocket_coffea/analysis_output/<era>/<mode>_<tag>/ ; skipped if output_all.coffea exists.
 # Modes: electron: electron_pveto, electron_pmiss_poffline (EGamma); muon: muon_pveto, muon_pmiss_poffline (Muon);
 #        tau: tau_mu_pveto (Muon), tau_ele_pveto (EGamma), tau_pmiss_poffline (Muon).
@@ -34,6 +38,14 @@ ERA_LIST=${ERAS:-2022CD,2022EFG,2023C,2023D,2024,2025,2026}
 for j in "${JOBS[@]}"; do
   IFS="|" read mode pd tag extra <<< "$j"
   if [ -n "$MODES" ] && [[ ",$MODES," != *",$mode,"* ]]; then continue; fi
+  tag=${tag}${TAG_SUFFIX}
+  anenv=""
+  if [ "$AN_HISTS" = 1 ]; then
+    case $mode in
+      *_pveto) anenv="DISAPPTRKS_PVETO_KS_HISTOGRAMS=1" ;;
+      electron_pmiss_poffline|tau_pmiss_poffline) anenv="DISAPPTRKS_SCALED_MET_HISTOGRAMS=1" ;;
+    esac
+  fi
   for era in ${ERA_LIST//,/ }; do
     mapenv=""
     [ $era = 2023C ] && mapenv="DISAPPTRKS_MUON_FIDUCIAL_MAP_JSON=/srv/pocket_coffea/data/fiducial_maps/muon_fiducial_map_2023C_puppi_v1.json"
@@ -49,7 +61,7 @@ for j in "${JOBS[@]}"; do
       execopts="--executor dask@lpc --executor-custom-setup executors_lpc.py --custom-run-options run_options_lpc_dask.yaml --scaleout $so --queue workday"
     fi
     echo "=== START $era $mode $tag $(date)"
-    env DISAPPTRKS_DEDX_MAX_OVER_MEDIAN=$WP DISAPPTRKS_PUPPI_METNOMU=1 DISAPPTRKS_CATEGORY_MODE=$mode $extra $mapenv \
+    env DISAPPTRKS_DEDX_MAX_OVER_MEDIAN=$WP DISAPPTRKS_PUPPI_METNOMU=1 DISAPPTRKS_CATEGORY_MODE=$mode $extra $anenv $mapenv \
         DISAPPTRKS_DATASET_JSON=$json DISAPPTRKS_DATASET_SAMPLE=DATA_${pd} DISAPPTRKS_DATASET_YEAR=${YEAR[$era]} \
       python -m pocket_coffea.scripts.runner run --cfg config.py --outputdir $out $execopts > ${out//\//_}.log 2>&1
     rc=$?

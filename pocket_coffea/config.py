@@ -303,6 +303,19 @@ enable_ecalo_cutflow = os.environ.get(
 enable_w3_veto_sf_data = os.environ.get(
     "DISAPPTRKS_W3_VETO_SF_DATA", "0"
 ).lower() in ("1", "true", "yes", "on")
+# AN figures (2026-12-02), both opt-in.
+# DISAPPTRKS_PVETO_KS_HISTOGRAMS=1 (muon/electron/tau_mu/tau_ele _pveto): legacy P_veto KS checks (AN-18-311 Figs.
+#   23-26). Per layer, OS and SS, for all tag-probe pairs and for pairs whose probe passes the lepton veto: probe-track
+#   pT of the pairs in the Z window, and tag-probe mass of all pairs before the window.
+enable_pveto_ks_histograms = os.environ.get(
+    "DISAPPTRKS_PVETO_KS_HISTOGRAMS", "0"
+).lower() in ("1", "true", "yes", "on")
+# DISAPPTRKS_SCALED_MET_HISTOGRAMS=1 (electron/tau _pmiss_poffline): legacy "scaled down" lepton-removed MET-no-mu
+#   (AN-18-311 Figs. 45-48), the unreconstructed lepton contributing 10 GeV of visible momentum, filled like the
+#   nominal BackgroundMetMinusOne histograms so P_offline x P_trigger can be recomputed with it.
+enable_scaled_met_histograms = os.environ.get(
+    "DISAPPTRKS_SCALED_MET_HISTOGRAMS", "0"
+).lower() in ("1", "true", "yes", "on")
 # Z-control signed d0 x layer x track selection (candidate / candidate without same-flavor veto / disappearing).
 enable_fake_d0_sel_study = os.environ.get(
     "DISAPPTRKS_FAKE_D0_SEL_STUDY", "0"
@@ -426,6 +439,8 @@ parameters["disapptrks"] = {
     "ecalo_study": enable_ecalo_study,
     "ecalo_cutflow": enable_ecalo_cutflow,
     "w3_veto_sf_data": enable_w3_veto_sf_data,
+    "pveto_ks_histograms": enable_pveto_ks_histograms,
+    "scaled_met_histograms": enable_scaled_met_histograms,
     "fake_trigmatch_study": enable_fake_trigmatch_study,
     "dedx_scan": enable_dedx_scan,
     "dedx_max_over_median": dedx_max_over_median,
@@ -1319,6 +1334,53 @@ def _variables_for_mode(mode, variables):
         }
     return selected
 
+
+# Opt-in AN-figure histograms (see enable_pveto_ks_histograms / enable_scaled_met_histograms above). Declared only
+# for the lepton of the running mode, so other modes never reference collections they do not build.
+pveto_ks_variables = {}
+_pveto_ks_prefix = {
+    "muon_pveto": "Muon", "electron_pveto": "Electron", "tau_mu_pveto": "TauMu", "tau_ele_pveto": "TauEle",
+}.get(category_mode)
+if enable_pveto_ks_histograms and _pveto_ks_prefix:
+    for _layer in pveto_layers:
+        for _sign in ("OS", "SS"):
+            for _sel, _sel_label in (("All", "all pairs"), ("Pass", "probe passes veto")):
+                pveto_ks_variables[f"n{_pveto_ks_prefix}PVetoKSProbePt_{_sign}{_sel}_{_layer}"] = HistConf(
+                    [Axis(coll=f"{_pveto_ks_prefix}PVetoKSWindow{_sign}{_sel}_{_layer}", field="probe_pt",
+                          bins=100, start=0, stop=500,
+                          label=f"probe track pT, {_sign} Z-window pairs, {_sel_label} ({_layer}) [GeV]")]
+                )
+                pveto_ks_variables[f"n{_pveto_ks_prefix}PVetoKSPairMass_{_sign}{_sel}_{_layer}"] = HistConf(
+                    [Axis(coll=f"{_pveto_ks_prefix}PVetoKSPair{_sign}{_sel}_{_layer}", field="mass",
+                          bins=100, start=0, stop=200,
+                          label=f"tag-probe mass, {_sign} pairs before the Z window, {_sel_label} ({_layer}) [GeV]")]
+                )
+
+scaled_met_variables = {}
+_scaled_met_prefix = {
+    "electron_pmiss_poffline": "Electron", "tau_pmiss_poffline": "Tau",
+    "tau_mu_pmiss_poffline": "TauMu", "tau_ele_pmiss_poffline": "TauEle",
+}.get(category_mode)
+if enable_scaled_met_histograms and _scaled_met_prefix:
+    for _layer in (*pveto_layers, "combinedBins"):
+        _p = f"n{_scaled_met_prefix}Background"
+        scaled_met_variables[f"{_p}MetMinusOneUpPt_{_layer}"] = HistConf(
+            [Axis(coll="events", field=f"{_p}MetMinusOneUpPt_{_layer}", bins=100, start=0, stop=1000,
+                  label=f"scaled-down lepton-removed MET ({_layer}) [GeV]")]
+        )
+        scaled_met_variables[f"{_p}MetMinusOneUpPtTrig_{_layer}"] = HistConf(
+            [Axis(coll="events", field=f"{_p}MetMinusOneUpPtTrig_{_layer}", bins=100, start=0, stop=1000,
+                  label=f"scaled-down lepton-removed MET with MET trigger ({_layer}) [GeV]")]
+        )
+        scaled_met_variables[f"{_p}DeltaPhiMetJetLeadingVsMetMinusOneUpPt_{_layer}"] = HistConf(
+            [
+                Axis(coll="events", field=f"{_p}MetMinusOneUpPt_{_layer}", bins=100, start=0, stop=1000,
+                     label=f"scaled-down lepton-removed MET ({_layer}) [GeV]"),
+                Axis(coll="events", field=f"{_p}DeltaPhiMetJetLeadingVsMetMinusOneUpPt_{_layer}", bins=32,
+                     start=0, stop=3.2,
+                     label=f"delta phi(leading jet, scaled-down lepton-removed MET) ({_layer})"),
+            ]
+        )
 
 lepton_pair_count_variables = {}
 for prefix, label in (
@@ -2891,6 +2953,8 @@ cfg = Configurator(
         },
         **lepton_pair_count_variables,
         **lepton_background_count_variables,
+        **pveto_ks_variables,
+        **scaled_met_variables,
         **fiducial_map_variables,
         **tau_trigger_probability_variables,
         "nIsoTrackIsolated": HistConf(

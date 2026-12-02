@@ -1822,6 +1822,34 @@ class DisappTrksProcessor(BaseProcessorABC):
                 "DISAPPTRKS_W3_VETO_SF_DATA", "0"
             ).lower() in ("1", "true", "yes", "on")
 
+    def _pveto_ks_histograms_enabled(self):
+        try:
+            return bool(self.params.disapptrks.pveto_ks_histograms)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_PVETO_KS_HISTOGRAMS", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _scaled_met_histograms_enabled(self):
+        try:
+            return bool(self.params.disapptrks.scaled_met_histograms)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_SCALED_MET_HISTOGRAMS", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _store_pveto_ks_pairs(self, prefix, pairs, os_window_mask, ss_window_mask, pass_mask, layer_mask_function):
+        """P_veto KS checks (DISAPPTRKS_PVETO_KS_HISTOGRAMS=1), legacy AN-18-311 Figs. 23-26. Per layer bin, OS and
+        SS: the pairs in the Z window (probe pT) and all pairs before the window (pair mass), each for all pairs
+        and for pairs whose probe passes the lepton veto (the P_veto numerator selection)."""
+        for layer in PVETO_LAYERS:
+            layer_mask = layer_mask_function(pairs, layer)
+            for sign, window_mask, sign_mask in (("OS", os_window_mask, pairs.os), ("SS", ss_window_mask, pairs.ss)):
+                self.events[f"{prefix}PVetoKSWindow{sign}All_{layer}"] = pairs[window_mask & layer_mask]
+                self.events[f"{prefix}PVetoKSWindow{sign}Pass_{layer}"] = pairs[window_mask & layer_mask & pass_mask]
+                self.events[f"{prefix}PVetoKSPair{sign}All_{layer}"] = pairs[sign_mask & layer_mask]
+                self.events[f"{prefix}PVetoKSPair{sign}Pass_{layer}"] = pairs[sign_mask & layer_mask & pass_mask]
+
     def _ecalo_cutflow_enabled(self):
         try:
             return bool(self.params.disapptrks.ecalo_cutflow)
@@ -2223,6 +2251,11 @@ class DisappTrksProcessor(BaseProcessorABC):
             self.events[f"{prefix}PVetoTagProbePairSSMassWindowPass_{layer}"] = pairs[
                 ss_mass_window_mask & pair_layer_mask & pveto_pass_mask
             ]
+        if self._pveto_ks_histograms_enabled():
+            self._store_pveto_ks_pairs(
+                prefix, pairs, os_mass_window_mask, ss_mass_window_mask, pveto_pass_mask,
+                generic_probe_pair_layer_mask,
+            )
 
     def _store_lepton_background_controls(
         self,
@@ -2243,6 +2276,10 @@ class DisappTrksProcessor(BaseProcessorABC):
             tags,
             flavor=flavor,
         )
+        # Scaled-down variant (DISAPPTRKS_SCALED_MET_HISTOGRAMS=1): the unreconstructed lepton leaves 10 GeV visible.
+        scaled_met = self._scaled_met_histograms_enabled() and flavor in ("electron", "tau")
+        if scaled_met:
+            met_up_pt, met_up_phi = met_no_mu_minus_lepton(self.events, tags, flavor=flavor, visible_pt=10.0)
         if required_event_mask is None:
             required_event_mask = ak.ones_like(event_quality, dtype=bool)
         tag_event = (
@@ -2325,6 +2362,16 @@ class DisappTrksProcessor(BaseProcessorABC):
                 dphi_no_mu,
                 -1.0,
             )
+            if scaled_met:
+                self.events[f"n{prefix}BackgroundMetMinusOneUpPt_{layer}"] = ak.where(
+                    control_event, met_up_pt, -1.0
+                )
+                self.events[f"n{prefix}BackgroundMetMinusOneUpPtTrig_{layer}"] = ak.where(
+                    met_trigger_event & has_track, met_up_pt, -1.0
+                )
+                self.events[f"n{prefix}BackgroundDeltaPhiMetJetLeadingVsMetMinusOneUpPt_{layer}"] = ak.where(
+                    control_event, _leading_jet_delta_phi(self.events, met_up_phi), -1.0
+                )
 
         if flavor == "tau":
             self._store_tau_background_diagnostics(
@@ -2877,6 +2924,11 @@ class DisappTrksProcessor(BaseProcessorABC):
                 self.events[f"MuonPVetoTagProbePairSSZWindowPass_{layer}"] = muon_veto_pairs[
                     ss_z_window_mask & pair_layer_mask & muon_pveto_pass_mask
                 ]
+            if self._pveto_ks_histograms_enabled():
+                self._store_pveto_ks_pairs(
+                    "Muon", muon_veto_pairs, os_z_window_mask, ss_z_window_mask, muon_pveto_pass_mask,
+                    muon_probe_pair_layer_mask,
+                )
             if self._w3_veto_sf_data_enabled():
                 self._store_w3_veto_sf_counts("muon")
 
