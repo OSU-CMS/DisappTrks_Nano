@@ -49,7 +49,7 @@ ENVSPEC="CHAIN=tau ERAS=2024,2025,2026" LOG=tau_2024_2026 bash pocket_coffea/job
 | Script | Variables | Output |
 |---|---|---|
 | `run_lepton_bkg.sh` | `CHAIN=electron\|muon\|tau`, optional `MODES=`, `ERAS=` (comma lists), `W3=1` (only if assigned) | `analysis_output/<era>/<mode>_dedx_wp_2.0_2.5_puppi_jetid_v1/` (`_w3_v1` with W3=1) |
-| `run_ecalo_cutflow.sh` | `JOBS="<era>\|data,<era>\|dy,..."` | `analysis_output/<era>/fake_tracks/zmumu_ecalocf_<data\|dy>_v1/` |
+| `run_ecalo_cutflow.sh` | `JOBS="<era>\|data,<era>\|dy,..."` | `analysis_output/<era>/fake_tracks/zmumu_ecalocf_<data\|dy>_v2/` |
 
 Paths are under `pocket_coffea/`. Chain logs: `pocket_coffea/jobs/logs/<LOG>.log` (`=== START/END ... exit=` lines);
 per-job PocketCoffea log: `pocket_coffea/analysis_output_<era>_..._<name>.log`. Jobs whose output already exists are

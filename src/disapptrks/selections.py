@@ -1480,8 +1480,13 @@ def fake_track_base_mask(
     apply_outer_hits_cut: bool = True,
     apply_electron_veto: bool = True,
     apply_muon_veto: bool = True,
+    min_pixel_hits: int = 4,
+    min_valid_hits: int = 4,
 ):
     """Fake-track control selection minus the layer/high-purity/dE/dx term.
+
+    ``min_pixel_hits`` / ``min_valid_hits`` default to the analysis values (4, 4); the E_calo study's Run 2 variant
+    uses (3, 0) like the 2017/18 ZtoMuMuDisTrkNLayers4NoECaloCut channel.
 
     Every condition here is independent of the layer bin, so a caller
     looping over layer bins for the same tracks/d0 region can compute this
@@ -1504,8 +1509,8 @@ def fake_track_base_mask(
         & ~tracks.inCSCTransition
         & ~tracks.inTOBCrack
         & tracks.isFiducialECALTrack
-        & (tracks.hp_nValidPixelHits >= 4)
-        & (tracks.hp_nValidHits >= 4)
+        & (tracks.hp_nValidPixelHits >= min_pixel_hits)
+        & (tracks.hp_nValidHits >= min_valid_hits)
         & (tracks.missingInnerHits == 0)
         & (tracks.missingMiddleHits == 0)
         & (tracks.pfRelIso03_chg < 0.05)

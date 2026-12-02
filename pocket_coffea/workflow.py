@@ -1144,9 +1144,12 @@ def _ecalo_study_tracks_for_control(
     full disappearing-track selection with the E_calo cut removed, |d0| < 0.02 cm, per layer bin. Mostly fake tracks.
 
     variant 1: current selection (highPurity + max/median dE/dx at the configured WP); variant 2: the dissertation
-    selection (neither), to reproduce the legacy numbers. Fields: caloEnergy (pileup-subtracted, the cut variable),
-    caloRaw (caloEm + caloHad, the raw calo-jet energy the legacy Run 3 measurement used), layerBin (4, 5, 6 = 6plus),
-    variant, nPV (PV.npvsGood). Filled only with DISAPPTRKS_ECALO_STUDY=1.
+    selection (neither), to reproduce the legacy numbers; variant 3 (2026-12-02): the Run 2 (2017/18) channel as in
+    AN-18-311 Sec. 8.2.8 -- at most 4 tracker layers, >= 3 pixel hits, no valid-hit requirement (createHitsVariations
+    NLayers3 for CMSSW_9_4/10_2, then cutTrkNValidHitsSignal removed and cutTrkAtMostNLayers[4]), no highPurity or
+    dE/dx; layerBin = the track's layer count (3 or 4). Fields: caloEnergy (pileup-subtracted, the cut variable),
+    caloRaw (caloEm + caloHad, the raw calo-jet energy the legacy Run 3 measurement used), layerBin (3, 4, 5,
+    6 = 6plus), variant, nPV (PV.npvsGood). Filled only with DISAPPTRKS_ECALO_STUDY=1.
     """
 
     tracks = events.IsoTrack
@@ -1167,6 +1170,24 @@ def _ecalo_study_tracks_for_control(
             selected = ak.with_field(selected, ak.ones_like(selected.pt) * number, "layerBin")
             selected = ak.with_field(selected, ak.ones_like(selected.pt) * variant, "variant")
             parts.append(selected)
+    # variant 3: Run 2 probe definition (3- and 4-layer tracks, pixel-only stubs included)
+    run2 = fake_track_base_mask(
+        tracks, d0_region="signal", apply_calo_cut=False, min_pixel_hits=3, min_valid_hits=0
+    )
+    if fiducial_hot_spots:
+        run2 = run2 & _outside_fiducial_hot_spots(tracks, fiducial_hot_spots)
+    layers = (
+        tracks.hp_trackerLayersWithMeasurement
+        if "hp_trackerLayersWithMeasurement" in tracks.fields
+        else tracks.hp_nValidTrackerHits
+    )
+    selected = tracks[run2 & (layers <= 4) & control_track_mask]
+    selected_layers = layers[run2 & (layers <= 4) & control_track_mask]
+    selected = ak.with_field(
+        selected, ak.ones_like(selected.pt) * ak.where(selected_layers < 3, 3, selected_layers), "layerBin"
+    )
+    selected = ak.with_field(selected, ak.ones_like(selected.pt) * 3, "variant")
+    parts.append(selected)
     return ak.concatenate(parts, axis=1)
 
 

@@ -5,12 +5,13 @@
 #
 #   JOBS="2023D|data,2023D|dy,..."   data = merged Muon Z skim (DATA_Muon); dy = merged DY50 MC Z skim (2022-2023 only)
 #   SMOKE=1                          1 file, iterative executor, tag smoke
-# Output: pocket_coffea/analysis_output/<era>/fake_tracks/zmumu_ecalocf_<data|dy>_v1/ ; skipped if it exists.
+# Output: pocket_coffea/analysis_output/<era>/fake_tracks/zmumu_ecalocf_<data|dy>_${TAG:-v2}/ ; skipped if it exists.
+# v2 (2026-12-02): E_calo study variant 3 (Run 2 probe definition) and a 4-bin layer axis; v1 outputs lack them.
 # Skim definitions come from the inputs bundle (analysis_output/<era>/z_control_skim/*_merged/).
 source /srv/.bashrc >/dev/null 2>&1
 export X509_USER_PROXY=${X509_USER_PROXY:-/uscms/home/$(id -un)/x509up_u$(id -u)}
 cd /srv/pocket_coffea
-TAG=v1; [ "$SMOKE" = 1 ] && TAG=smoke
+TAG=${TAG:-v2}; [ "$SMOKE" = 1 ] && TAG=smoke
 declare -A YEAR=([2022CD]=2022_preEE [2022EFG]=2022_postEE [2023C]=2023_preBPix [2023D]=2023_postBPix [2024]=2024 [2025]=2025 [2026]=2026)
 FAKE="DISAPPTRKS_ENABLE_FAKE_SIDEBAND_HISTOGRAMS=0 DISAPPTRKS_FAKE_TRACK_REQUIRE_DEDX_CUT=1 DISAPPTRKS_REQUIRE_FIDUCIAL_MAPS=1 DISAPPTRKS_DEDX_MAX_OVER_MEDIAN=2.0,2.5 DISAPPTRKS_ECALO_STUDY=1 DISAPPTRKS_ECALO_CUTFLOW=1"
 MAP2023C=/srv/pocket_coffea/data/fiducial_maps/muon_fiducial_map_2023C_puppi_v1.json

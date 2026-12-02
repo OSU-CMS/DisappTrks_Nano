@@ -650,9 +650,9 @@ fake_d0_study_variables = _fake_d0_study_variables()
 if enable_ecalo_study and category_mode == "fake_tracks" and fake_track_control_mode == "zmumu":
     # E_calo systematic study (legacy ECaloSystematic): see workflow._ecalo_study_tracks_for_control.
     _ec = "FakeZMuMuECaloStudyTrack"
-    _ec_layer = Axis(coll=_ec, field="layerBin", bins=3, start=3.5, stop=6.5, label="layer bin (6 = 6plus)")
-    _ec_variant = Axis(coll=_ec, field="variant", bins=2, start=0.5, stop=2.5,
-                       label="selection (1 current: highPurity + dE/dx, 2 dissertation)")
+    _ec_layer = Axis(coll=_ec, field="layerBin", bins=4, start=2.5, stop=6.5, label="layer bin (3, 4, 5, 6 = 6plus)")
+    _ec_variant = Axis(coll=_ec, field="variant", bins=3, start=0.5, stop=3.5,
+                       label="selection (1 current: highPurity + dE/dx, 2 dissertation, 3 Run 2 <= 4 layers)")
     fake_d0_study_variables.update({
         "ecaloStudy_ZMuMu_caloEnergy": HistConf(
             [Axis(coll=_ec, field="caloEnergy", bins=100, start=0.0, stop=100.0,
