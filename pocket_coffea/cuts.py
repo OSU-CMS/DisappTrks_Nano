@@ -59,10 +59,11 @@ SIGNAL_ACCEPTANCE_PRE_LAYER_FIELDS = tuple(
     EVENT_DIAGNOSTIC_FIELDS
     + TRACK_DIAGNOSTIC_FIELDS[: TRACK_DIAGNOSTIC_FIELDS.index("track_layers4plus")]
 )
+# The dE/dx (max/median) stage follows highPurity in search_track_cutflow_masks; list it as its own signal
+# cutflow step so it is not folded into track_calo10 (the stages are cumulative).
+_SIGNAL_ACCEPTANCE_AFTER_HP = TRACK_DIAGNOSTIC_FIELDS[TRACK_DIAGNOSTIC_FIELDS.index("track_highPurity"):]
 SIGNAL_ACCEPTANCE_CARTESIAN_FIELDS = tuple(
-    TRACK_DIAGNOSTIC_FIELDS[
-        TRACK_DIAGNOSTIC_FIELDS.index("track_highPurity"):
-    ]
+    _SIGNAL_ACCEPTANCE_AFTER_HP[:1] + ["track_dedxMaxOverMedian"] + _SIGNAL_ACCEPTANCE_AFTER_HP[1:]
 )
 
 FAKE_TRACK_DIAGNOSTIC_FIELDS = [
