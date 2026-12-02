@@ -996,11 +996,14 @@ def muon_veto_probe_track_mask(
     *,
     layer: str = "combinedBins",
     require_dedx_max_over_median: bool = True,
+    electron_veto_field: str = "dRMinElectron",
 ):
     """Probe-track denominator for a first muon-veto tag-and-probe study.
 
     This intentionally does not apply the muon veto.  The muon-veto pass/fail
-    decision is measured on top of this denominator.
+    decision is measured on top of this denominator.  ``electron_veto_field``
+    selects the electron veto (default: any electron; ``dRMinVetoElectron`` for
+    the loose-veto probes of the lepton-veto SF data side).
     """
     return base_probe_track_mask(
         tracks,
@@ -1010,7 +1013,7 @@ def muon_veto_probe_track_mask(
         apply_outer_hits_cut=False,
         require_dedx_max_over_median=require_dedx_max_over_median,
     ) & (
-        ((tracks.dRMinElectron < 0.0) | (tracks.dRMinElectron > 0.15))
+        ((tracks[electron_veto_field] < 0.0) | (tracks[electron_veto_field] > 0.15))
         & ((tracks.dRMinTauHad < 0.0) | (tracks.dRMinTauHad > 0.15))
     )
 
@@ -1021,8 +1024,13 @@ def lepton_veto_probe_track_mask(
     measured_veto: str,
     layer: str = "combinedBins",
     require_dedx_max_over_median: bool = True,
+    muon_veto_field: str = "dRMinMuon",
 ):
-    """Probe-track denominator with the measured lepton veto intentionally open."""
+    """Probe-track denominator with the measured lepton veto intentionally open.
+
+    ``muon_veto_field`` selects the muon veto (default: any muon; ``dRMinLooseMuon``
+    for the loose-veto probes of the lepton-veto SF data side).
+    """
     mask = base_probe_track_mask(
         tracks,
         pt_min=30.0,
@@ -1038,7 +1046,7 @@ def lepton_veto_probe_track_mask(
     if measured_veto != "electron":
         mask = mask & ((tracks.dRMinElectron < 0.0) | (tracks.dRMinElectron > 0.15))
     if measured_veto != "muon":
-        mask = mask & ((tracks.dRMinMuon < 0.0) | (tracks.dRMinMuon > 0.15))
+        mask = mask & ((tracks[muon_veto_field] < 0.0) | (tracks[muon_veto_field] > 0.15))
     if measured_veto != "tau":
         mask = mask & ((tracks.dRMinTauHad < 0.0) | (tracks.dRMinTauHad > 0.15))
     return mask

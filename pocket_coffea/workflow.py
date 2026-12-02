@@ -17,6 +17,7 @@ from pocket_coffea.utils.skim import copy_file, uproot_writeable
 
 from disapptrks.selections import (
     add_electron_derived_fields,
+    dedx_max_over_median_mask,
     add_event_derived_fields,
     met_no_mu_pf_only,
     met_no_mu_puppi,
@@ -1169,6 +1170,86 @@ def _ecalo_study_tracks_for_control(
     return ak.concatenate(parts, axis=1)
 
 
+# E_calo cutflow study (DISAPPTRKS_ECALO_CUTFLOW=1): ordered track cuts, legacy ZtoMuMuDisTrkNLayers4NoECaloCut
+# order (isoTrkCuts, lepton vetoes, missing outer hits, <= 4 layers), then the current analysis' extra terms.
+ECALO_CUTFLOW_STEPS = (
+    "pt>55", "|eta|<2.1", "ECAL crack", "DT wheel gap", "CSC transition", "TOB crack", "ECAL fiducial",
+    "lepton fiducial maps", "pixel hits>=4", "valid hits>=4", "no missing inner", "no missing middle",
+    "iso<0.05", "|d0|<0.02", "|dz|<0.5", "jet dR>0.5", "electron veto", "muon veto", "tau veto",
+    "missing outer>=3", "layers<=4 (legacy probe)", "layers==4", "highPurity", "dE/dx NL4 WP",
+)
+
+
+def _ecalo_cutflow_tracks_for_control(
+    events,
+    control_mask,
+    *,
+    fiducial_hot_spots=(),
+    require_dedx_max_over_median=True,
+):
+    """E_calo cutflow (DISAPPTRKS_ECALO_CUTFLOW=1): every IsoTrack of a Z-control event, with
+    lastStep = number of leading ECALO_CUTFLOW_STEPS passed in order (0..len), nm1 = 0 if all steps pass,
+    k (1-based step) if exactly step k fails, -1 if two or more fail, and ecaloPass / ecaloRawPass =
+    caloEnergy < 10 / (caloEm + caloHad) < 10. Histogrammed to find where the probe count and the E_calo
+    efficiency differ from the legacy measurement.
+    """
+
+    control_track_mask, _ = ak.broadcast_arrays(control_mask, events.IsoTrack.pt)
+    tracks = events.IsoTrack[control_track_mask]
+    true = ak.ones_like(tracks.pt, dtype=bool)
+    layers = (
+        tracks.hp_trackerLayersWithMeasurement
+        if "hp_trackerLayersWithMeasurement" in tracks.fields
+        else tracks.hp_nValidTrackerHits
+    )
+    steps = [
+        tracks.pt > 55.0,
+        abs(tracks.eta) < 2.1,
+        ~tracks.inECALCrack,
+        ~tracks.inDTWheelGap,
+        ~tracks.inCSCTransition,
+        ~tracks.inTOBCrack,
+        tracks.isFiducialECALTrack,
+        _outside_fiducial_hot_spots(tracks, fiducial_hot_spots) if fiducial_hot_spots else true,
+        tracks.hp_nValidPixelHits >= 4,
+        tracks.hp_nValidHits >= 4,
+        tracks.missingInnerHits == 0,
+        tracks.missingMiddleHits == 0,
+        tracks.pfRelIso03_chg < 0.05,
+        abs(tracks.dxy) < 0.02,
+        abs(tracks.dz) < 0.5,
+        (tracks.dRMinJet < 0.0) | (tracks.dRMinJet > 0.5),
+        (tracks.dRMinElectron < 0.0) | (tracks.dRMinElectron > 0.15),
+        (tracks.dRMinMuon < 0.0) | (tracks.dRMinMuon > 0.15),
+        (tracks.dRMinTauHad < 0.0) | (tracks.dRMinTauHad > 0.15),
+        tracks.missingOuterHits >= 3,
+        layers <= 4,
+        layers == 4,
+        tracks.isHighPurityTrack,
+        dedx_max_over_median_mask(tracks, "NLayers4") & true if require_dedx_max_over_median else true,
+    ]
+    assert len(steps) == len(ECALO_CUTFLOW_STEPS)
+    alive = true
+    last = ak.zeros_like(tracks.pt, dtype=np.int64)
+    n_fail = ak.zeros_like(tracks.pt, dtype=np.int64)
+    failed_index = ak.zeros_like(tracks.pt, dtype=np.int64)
+    for i, step in enumerate(steps, start=1):
+        step = ak.fill_none(step, False)
+        alive = alive & step
+        last = ak.where(alive, i, last)
+        n_fail = n_fail + ak.values_astype(~step, np.int64)
+        failed_index = ak.where(~step, i, failed_index)
+    nm1 = ak.where(n_fail == 0, 0, ak.where(n_fail == 1, failed_index, -1))
+    return ak.zip(
+        {
+            "lastStep": last,
+            "nm1": nm1,
+            "ecaloPass": ak.values_astype(tracks.caloEnergy < 10.0, np.int64),
+            "ecaloRawPass": ak.values_astype((tracks.caloEm + tracks.caloHad) < 10.0, np.int64),
+        }
+    )
+
+
 def _fake_selection_study_tracks_for_control(
     events,
     control_mask,
@@ -1712,6 +1793,22 @@ class DisappTrksProcessor(BaseProcessorABC):
                 "DISAPPTRKS_FAKE_TRIGMATCH_STUDY", "0"
             ).lower() in ("1", "true", "yes", "on")
 
+    def _w3_veto_sf_data_enabled(self):
+        try:
+            return bool(self.params.disapptrks.w3_veto_sf_data)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_W3_VETO_SF_DATA", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
+    def _ecalo_cutflow_enabled(self):
+        try:
+            return bool(self.params.disapptrks.ecalo_cutflow)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_ECALO_CUTFLOW", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
     def _ecalo_study_enabled(self):
         try:
             return bool(self.params.disapptrks.ecalo_study)
@@ -1977,6 +2074,65 @@ class DisappTrksProcessor(BaseProcessorABC):
             "DISAPPTRKS_ENABLE_LEPTON_BACKGROUND_CATEGORIES",
             "",
         ).lower() in ("1", "true", "yes", "on")
+
+    def _store_w3_veto_sf_counts(self, flavor):
+        """Lepton-veto SF, data side (W3): legacy LeptonVetoScaleFactorSystematic data channels
+        ZtoMuProbeTrkWithLooseFilter / ZtoEleProbeTrkWithLooseFilter (EventTPProducer::passesLooseVeto).
+
+        flavor "muon" (muon_pveto, Z->mumu): electron-veto ratio. Probe tracks as the muon-Pveto denominator but with
+        the electron veto loosened to cut-based Veto electrons; OS Z-window pairs whose probe passes the loose muon
+        Pveto numerator (no Loose muon within dR 0.15, >= 3 missing outer hits, outside the muon fiducial map).
+        flavor "electron" (electron_pveto, Z->ee): muon-veto ratio. Probes as the electron-Pveto denominator but
+        with the muon veto loosened to Loose muons; numerator no Veto electron within 0.15, E_calo < 10 GeV,
+        >= 3 missing outer hits, outside the electron fiducial map.
+        Per layer bin: n<Prefix>W3LooseNum_<layer> counts those pairs, n<Prefix>W3LooseNumPassAnyVeto_<layer> the
+        subset that also passes the analysis veto (no electron / muon of any ID within 0.15). Data ratio
+        eff(veto) / eff(loose veto) = sum(PassAnyVeto) / sum(LooseNum). Filled only with DISAPPTRKS_W3_VETO_SF_DATA=1.
+        """
+        tracks = self.events.IsoTrack
+        dedx = self._lepton_background_dedx_cut_enabled()
+        if flavor == "muon":
+            probes = tracks[
+                muon_veto_probe_track_mask(
+                    tracks, require_dedx_max_over_median=dedx, electron_veto_field="dRMinVetoElectron"
+                )
+            ]
+            pairs = build_muon_veto_tag_probe_pairs(self.events.MuonTag, probes)
+            window = os_z_window_muon_probe_pair_mask(pairs)
+            loose_num = pairs.probe_passLooseMuonVeto & (pairs.probe_missingOuterHits >= 3)
+            # same (tag, probe) ordering as the cartesian product in build_muon_veto_tag_probe_pairs
+            probe_pass_any = (probes.dRMinElectron < 0.0) | (probes.dRMinElectron > 0.15)
+            _, pass_any = ak.unzip(ak.cartesian([self.events.MuonTag.pt, probe_pass_any], axis=1))
+            layer_mask_function = muon_probe_pair_layer_mask
+            prefix = "Muon"
+        elif flavor == "electron":
+            probes = tracks[
+                lepton_veto_probe_track_mask(
+                    tracks,
+                    measured_veto="electron",
+                    require_dedx_max_over_median=dedx,
+                    muon_veto_field="dRMinLooseMuon",
+                )
+            ]
+            pairs = build_lepton_veto_tag_probe_pairs(
+                self.events.ElectronTag, probes, tag_mass=ELECTRON_MASS, probe_mass=ELECTRON_MASS
+            )
+            window = os_mass_window_pair_mask(pairs, 91.1876 - 10.0, 91.1876 + 10.0)
+            loose_num = (
+                pairs.probe_passVetoElectronVeto
+                & (pairs.probe_caloEnergy < 10.0)
+                & (pairs.probe_missingOuterHits >= 3)
+            )
+            pass_any = (pairs.probe_dRMinMuon < 0.0) | (pairs.probe_dRMinMuon > 0.15)
+            layer_mask_function = generic_probe_pair_layer_mask
+            prefix = "Electron"
+        else:
+            raise ValueError(f"unknown W3 flavor: {flavor}")
+        selected = window & loose_num & _outside_fiducial_hot_spots(pairs, self._fiducial_hot_spots(flavor))
+        for layer in PVETO_LAYERS:
+            in_layer = selected & layer_mask_function(pairs, layer)
+            self.events[f"n{prefix}W3LooseNum_{layer}"] = ak.sum(in_layer, axis=1)
+            self.events[f"n{prefix}W3LooseNumPassAnyVeto_{layer}"] = ak.sum(in_layer & pass_any, axis=1)
 
     def _store_lepton_pveto_pairs(
         self,
@@ -2700,6 +2856,8 @@ class DisappTrksProcessor(BaseProcessorABC):
                 self.events[f"MuonPVetoTagProbePairSSZWindowPass_{layer}"] = muon_veto_pairs[
                     ss_z_window_mask & pair_layer_mask & muon_pveto_pass_mask
                 ]
+            if self._w3_veto_sf_data_enabled():
+                self._store_w3_veto_sf_counts("muon")
 
         if self._mode_enabled("electron_pveto", "electron_pmiss_poffline"):
             self.events["ElectronTag"] = self.events.Electron[
@@ -2726,6 +2884,8 @@ class DisappTrksProcessor(BaseProcessorABC):
                 pass_mask_function=electron_pveto_pair_pass_mask,
                 fiducial_hot_spots=self._fiducial_hot_spots("electron"),
             )
+            if self._w3_veto_sf_data_enabled():
+                self._store_w3_veto_sf_counts("electron")
 
         if self._mode_enabled(
             "tau_mu_pveto",
@@ -3018,6 +3178,13 @@ class DisappTrksProcessor(BaseProcessorABC):
                     self.events[f"nIsoTrackSearchVetoSF_{kind}_{layer}"] = ak.num(
                         kind_tracks[layer_mask(kind_tracks, layer)]
                     )
+                    # W3 POG loose-ID SF average over the selected signal tracks (opt-in column output)
+                    if kind == "loose" and os.environ.get(
+                        "DISAPPTRKS_SEARCH_VETO_SF_TRACK_COLUMNS", "0"
+                    ).lower() in ("1", "true", "yes", "on"):
+                        self.events[f"IsoTrackSearchVetoSF_loose_{layer}"] = kind_tracks[
+                            layer_mask(kind_tracks, layer)
+                        ]
         if (
             self._category_mode() == "signal_acceptance"
             and self._signal_dedx_histograms_enabled()
@@ -3492,6 +3659,13 @@ class DisappTrksProcessor(BaseProcessorABC):
                 fiducial_hot_spots=fake_fiducial_hot_spots,
                 require_dedx_max_over_median=require_dedx_max_over_median,
             )
+            if self._ecalo_cutflow_enabled():
+                self.events["FakeZMuMuECaloCutflowTrack"] = _ecalo_cutflow_tracks_for_control(
+                    self.events,
+                    fake_zmumu_control,
+                    fiducial_hot_spots=fake_fiducial_hot_spots,
+                    require_dedx_max_over_median=require_dedx_max_over_median,
+                )
             if self._ecalo_study_enabled():
                 self.events["FakeZMuMuECaloStudyTrack"] = _ecalo_study_tracks_for_control(
                     self.events,

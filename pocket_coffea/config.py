@@ -293,6 +293,16 @@ enable_fake_d0_eta_study = os.environ.get(
 enable_ecalo_study = os.environ.get(
     "DISAPPTRKS_ECALO_STUDY", "0"
 ).lower() in ("1", "true", "yes", "on")
+# E_calo cutflow study (2026-12-02): where the Z->mumu E_calo probe count/efficiency departs from the legacy one
+# (workflow._ecalo_cutflow_tracks_for_control; fake_tracks, zmumu).
+enable_ecalo_cutflow = os.environ.get(
+    "DISAPPTRKS_ECALO_CUTFLOW", "0"
+).lower() in ("1", "true", "yes", "on")
+# Lepton-veto SF, data side (W3, 2026-12-01): loose-veto probe counts in muon_pveto / electron_pveto
+# (workflow._store_w3_veto_sf_counts).
+enable_w3_veto_sf_data = os.environ.get(
+    "DISAPPTRKS_W3_VETO_SF_DATA", "0"
+).lower() in ("1", "true", "yes", "on")
 # Z-control signed d0 x layer x track selection (candidate / candidate without same-flavor veto / disappearing).
 enable_fake_d0_sel_study = os.environ.get(
     "DISAPPTRKS_FAKE_D0_SEL_STUDY", "0"
@@ -414,6 +424,8 @@ parameters["disapptrks"] = {
     "fake_d0_track_table": enable_fake_d0_track_table,
     "fake_d0_sel_study": enable_fake_d0_sel_study,
     "ecalo_study": enable_ecalo_study,
+    "ecalo_cutflow": enable_ecalo_cutflow,
+    "w3_veto_sf_data": enable_w3_veto_sf_data,
     "fake_trigmatch_study": enable_fake_trigmatch_study,
     "dedx_scan": enable_dedx_scan,
     "dedx_max_over_median": dedx_max_over_median,
@@ -658,6 +670,42 @@ if enable_ecalo_study and category_mode == "fake_tracks" and fake_track_control_
             only_categories=["fake_zmumu_control"], variations=False,
         ),
     })
+
+if enable_ecalo_cutflow and category_mode == "fake_tracks" and fake_track_control_mode == "zmumu":
+    # E_calo cutflow: 24 ordered track cuts (workflow.ECALO_CUTFLOW_STEPS), lastStep 0..24, nm1 -1..24.
+    _cf = "FakeZMuMuECaloCutflowTrack"
+    _cf_pass = Axis(coll=_cf, field="ecaloPass", bins=2, start=-0.5, stop=1.5, label="E_calo < 10 GeV")
+    _cf_raw = Axis(coll=_cf, field="ecaloRawPass", bins=2, start=-0.5, stop=1.5, label="raw calo-jet E < 10 GeV")
+    fake_d0_study_variables.update({
+        "ecaloCutflow_ZMuMu_lastStep": HistConf(
+            [Axis(coll=_cf, field="lastStep", bins=25, start=-0.5, stop=24.5, label="last cut passed"),
+             _cf_pass, _cf_raw],
+            only_categories=["fake_zmumu_control"], variations=False,
+        ),
+        "ecaloCutflow_ZMuMu_nm1": HistConf(
+            [Axis(coll=_cf, field="nm1", bins=26, start=-1.5, stop=24.5, label="single failed cut (0 none, -1 several)"),
+             _cf_pass, _cf_raw],
+            only_categories=["fake_zmumu_control"], variations=False,
+        ),
+    })
+
+# W3 lepton-veto SF data side: per-layer loose-veto counts, filled in the tag category of the P_veto mode.
+w3_veto_sf_variables = {}
+if enable_w3_veto_sf_data and category_mode in ("muon_pveto", "electron_pveto"):
+    _w3_prefix, _w3_category, _w3_veto = (
+        ("Muon", "muon_veto_tag", "electron") if category_mode == "muon_pveto"
+        else ("Electron", "electron_veto_tag", "muon")
+    )
+    for _w3_layer in ("NLayers4", "NLayers5", "NLayers6plus"):
+        for _w3_kind, _w3_label in (
+            ("LooseNum", f"OS Z-window pairs, loose {_w3_veto} veto, loose Pveto numerator, {_w3_layer}"),
+            ("LooseNumPassAnyVeto", f"... also passing the {_w3_veto} veto (any ID), {_w3_layer}"),
+        ):
+            _w3_field = f"n{_w3_prefix}W3{_w3_kind}_{_w3_layer}"
+            w3_veto_sf_variables[_w3_field] = HistConf(
+                [Axis(coll="events", field=_w3_field, bins=10, start=0, stop=10, label=f"N({_w3_label})")],
+                only_categories=[_w3_category], variations=False,
+            )
 
 skim_cuts = _skim_cuts_for_mode(category_mode, dataset_sample)
 if category_mode == "fake_tracks" and str(dataset_sample or "").startswith("MC") and enable_fake_d0_sel_study:
@@ -1204,6 +1252,8 @@ def _variables_for_mode(mode, variables):
         fake_track_prefixes = (*fake_track_prefixes, "fakeD0Study_")
     if enable_ecalo_study:
         fake_track_prefixes = (*fake_track_prefixes, "ecaloStudy_")
+    if enable_ecalo_cutflow:
+        fake_track_prefixes = (*fake_track_prefixes, "ecaloCutflow_")
     prefixes_by_mode = {
         "muon_pveto": ("nMuon",),
         "electron_pveto": ("nElectron",),
@@ -2274,6 +2324,11 @@ if category_mode == "search_region" and search_lepton_veto_sf:
             _signal_columns["bycategory"][f"disappearing_track_vetoSF_{_kind}_{_layer}"] = [
                 ColOut("GenChargino", ["ctau", "isDecayed"], flatten=True, store_size=True),
             ]
+            # Opt-in (2026-12-02): kinematics of the loose-veto tracks, for the per-point POG loose-ID SF average.
+            if _kind == "loose" and _env_flag("DISAPPTRKS_SEARCH_VETO_SF_TRACK_COLUMNS"):
+                _signal_columns["bycategory"][f"disappearing_track_vetoSF_{_kind}_{_layer}"].append(
+                    ColOut(f"IsoTrackSearchVetoSF_loose_{_layer}", ["pt", "eta", "phi"], flatten=True, store_size=True)
+                )
 
 if category_mode == "signal_acceptance":
     category_selection = CartesianSelection(
@@ -2497,6 +2552,7 @@ cfg = Configurator(
         **met_trigger_efficiency_variables,
         **(fake_sideband_track_variables if enable_fake_sideband_histograms else {}),
         **fake_d0_study_variables,
+        **w3_veto_sf_variables,
         "nIsoTrack": HistConf(
             [
                 Axis(
