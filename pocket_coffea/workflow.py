@@ -1124,6 +1124,15 @@ def _with_d0_track_table_fields(events, tracks, tags):
 _TRUTH_CHARGED_HADRONS = (211, 321, 2212, 3112, 3222, 3312, 3334)
 
 
+def _an_truth_fake_mask(events, tracks):
+    """AN fake-track truth definition (closure tests): no generator particle with pT > 10 GeV within dR < 0.1.
+
+    All GenPart entries (any status) count, like the legacy match to the pruned generator particles."""
+    gen = events.GenPart
+    dr = minimum_delta_r(tracks, gen, gen.pt > 10.0)
+    return ~((dr >= 0.0) & (dr < 0.1))
+
+
 def _track_truth_bin(events, tracks):
     """MC truth category per track: 1 gen e/mu, 2 other gen charged particle, 3 GenJet only, 0 none (fake)."""
     gen = events.GenPart
@@ -1885,6 +1894,12 @@ class DisappTrksProcessor(BaseProcessorABC):
             return os.environ.get(
                 "DISAPPTRKS_ECALO_STUDY", "0"
             ).lower() in ("1", "true", "yes", "on")
+
+    def _fake_mc_closure_enabled(self):
+        try:
+            return bool(self.params.disapptrks.fake_mc_closure) and "GenPart" in self.events.fields
+        except Exception:
+            return False
 
     def _fake_d0_sel_study_enabled(self):
         try:
@@ -3725,6 +3740,18 @@ class DisappTrksProcessor(BaseProcessorABC):
                 )
             self.events["nFakeBasic3HitsD0Signal"] = ak.num(fake_basic3hits_d0_signal)
             self.events["nFakeBasic3HitsD0Sideband"] = ak.num(fake_basic3hits_d0_sideband)
+            if self._fake_mc_closure_enabled():
+                # MC closure "observed": the SR-only numerator's track selection applied to every event (the
+                # basic_selection is ANDed by the closure categories), all tracks and AN-truth fakes only.
+                an_fake = _an_truth_fake_mask(self.events, self.events.IsoTrack)
+                for layer in PVETO_LAYERS:
+                    sr = fake_signal_base_mask & fake_track_layer_cut(
+                        self.events.IsoTrack,
+                        layer=layer,
+                        require_dedx_max_over_median=require_dedx_max_over_median,
+                    )
+                    self.events[f"nFakeClosureSR_{layer}"] = ak.num(self.events.IsoTrack[sr])
+                    self.events[f"nFakeClosureSRAnFake_{layer}"] = ak.num(self.events.IsoTrack[sr & an_fake])
             # Sideband only (blind): eta mix of basic-selection fakes vs the Z controls,
             # filled only with DISAPPTRKS_FAKE_D0_ETA_STUDY=1.
             self.events["FakeBasicSidebandTrack"] = ak.with_field(
@@ -3837,6 +3864,17 @@ class DisappTrksProcessor(BaseProcessorABC):
                     require_dedx_max_over_median=require_dedx_max_over_median,
                     base_mask=fake_signal_base_mask,
                 )
+                if self._fake_mc_closure_enabled():
+                    # MC closure: the same numerator count restricted to AN-truth fakes (real-track contamination).
+                    self.events[f"nFakeZMuMuSignalAnFake_{layer}"] = _fake_track_count_for_control(
+                        self.events,
+                        fake_zmumu_control,
+                        layer=layer,
+                        d0_region="signal",
+                        fiducial_hot_spots=fake_fiducial_hot_spots,
+                        require_dedx_max_over_median=require_dedx_max_over_median,
+                        base_mask=fake_signal_base_mask & _an_truth_fake_mask(self.events, self.events.IsoTrack),
+                    )
                 if self._fake_sideband_histograms_enabled():
                     _add_fake_sideband_track_diagnostics(
                         self.events,
@@ -3921,6 +3959,17 @@ class DisappTrksProcessor(BaseProcessorABC):
                     require_dedx_max_over_median=require_dedx_max_over_median,
                     base_mask=fake_signal_base_mask,
                 )
+                if self._fake_mc_closure_enabled():
+                    # MC closure: the same numerator count restricted to AN-truth fakes (real-track contamination).
+                    self.events[f"nFakeZeeSignalAnFake_{layer}"] = _fake_track_count_for_control(
+                        self.events,
+                        fake_zee_control,
+                        layer=layer,
+                        d0_region="signal",
+                        fiducial_hot_spots=fake_fiducial_hot_spots,
+                        require_dedx_max_over_median=require_dedx_max_over_median,
+                        base_mask=fake_signal_base_mask & _an_truth_fake_mask(self.events, self.events.IsoTrack),
+                    )
                 if self._fake_sideband_histograms_enabled():
                     _add_fake_sideband_track_diagnostics(
                         self.events,

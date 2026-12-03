@@ -337,6 +337,12 @@ enable_angular_histograms = os.environ.get(
 enable_fake_d0_sel_study = os.environ.get(
     "DISAPPTRKS_FAKE_D0_SEL_STUDY", "0"
 ).lower() in ("1", "true", "yes", "on")
+# Fake-track MC closure (background MC only): per layer bin, basic-selection events with >= 1 track passing the
+# signal-region-only numerator selection (|d0| < 0.02 cm), all tracks and AN-truth fakes only (no generator particle
+# with pT > 10 GeV within dR < 0.1); in the Z controls, the same AN-fake count next to the nominal one.
+enable_fake_mc_closure = os.environ.get(
+    "DISAPPTRKS_FAKE_MC_CLOSURE", "0"
+).lower() in ("1", "true", "yes", "on")
 # Z-control counts with/without the tag trigger-object match (event-count categories only).
 enable_fake_trigmatch_study = os.environ.get(
     "DISAPPTRKS_FAKE_TRIGMATCH_STUDY", "0"
@@ -453,6 +459,7 @@ parameters["disapptrks"] = {
     "fake_d0_eta_study": enable_fake_d0_eta_study,
     "fake_d0_track_table": enable_fake_d0_track_table,
     "fake_d0_sel_study": enable_fake_d0_sel_study,
+    "fake_mc_closure": enable_fake_mc_closure,
     "ecalo_study": enable_ecalo_study,
     "ecalo_cutflow": enable_ecalo_cutflow,
     "w3_veto_sf_data": enable_w3_veto_sf_data,
@@ -924,6 +931,30 @@ def _categories_with_exact_or_prefix(categories, exact=(), prefixes=()):
 
 from cuts import basic_no_angular_selection  # noqa: E402  (DISAPPTRKS_ANGULAR_HISTOGRAMS)
 
+if enable_fake_mc_closure and (
+    category_mode != "fake_tracks" or str(dataset_sample or "").startswith("DATA")
+):
+    raise ValueError("DISAPPTRKS_FAKE_MC_CLOSURE is for fake_tracks mode on background MC only")
+# Basic-selection closure categories: the basic selection AND the per-layer count (the d0 signal region of the basic
+# selection is the blinded search region, so these exist only for MC; guarded above).
+fake_mc_closure_basic_categories = {
+    f"closure_basic_sr{_kind}_{_layer}": [
+        basic_event_selection,
+        cuts._make_count_cut(f"closure_basic_sr{_kind}_{_layer}", f"nFakeClosureSR{_field}_{_layer}"),
+    ]
+    for _layer in ("NLayers4", "NLayers5", "NLayers6plus")
+    for _kind, _field in (("", ""), ("_anfake", "AnFake"))
+} if enable_fake_mc_closure else {}
+fake_mc_closure_z_categories = {
+    _ctrl: {
+        f"fake_closure_{_ctrl}_signal_anfake_{_layer}": [
+            cuts._make_count_cut(f"fake_closure_{_ctrl}_signal_anfake_{_layer}", f"nFake{_key}SignalAnFake_{_layer}")
+        ]
+        for _layer in ("NLayers4", "NLayers5", "NLayers6plus")
+    }
+    for _ctrl, _key in (("zmumu", "ZMuMu"), ("zee", "Zee"))
+} if enable_fake_mc_closure else {"zmumu": {}, "zee": {}}
+
 fake_track_basic_categories = _categories_with_exact_or_prefix(
     fake_track_categories,
     exact=("fake_basic3hits_d0_signal", "fake_basic3hits_d0_sideband"),
@@ -1028,6 +1059,7 @@ elif category_mode == "fake_tracks":
         selected_categories = {
             "inclusive": common_categories["inclusive"],
             **fake_track_zmumu_categories,
+            **fake_mc_closure_z_categories["zmumu"],
             **({n: [cut] for n, cut in fake_trigmatch_study_cuts.items() if n.startswith("fake_zmumu_tm_")}
                if enable_fake_trigmatch_study else {}),
         }
@@ -1038,6 +1070,7 @@ elif category_mode == "fake_tracks":
         selected_categories = {
             "inclusive": common_categories["inclusive"],
             **fake_track_zee_categories,
+            **fake_mc_closure_z_categories["zee"],
             **({n: [cut] for n, cut in fake_trigmatch_study_cuts.items() if n.startswith("fake_zee_tm_")}
                if enable_fake_trigmatch_study else {}),
         }
@@ -1045,6 +1078,7 @@ elif category_mode == "fake_tracks":
         selected_categories = {
             **common_categories,
             **fake_track_basic_categories,
+            **fake_mc_closure_basic_categories,
             **({"basic_no_angular": [basic_no_angular_selection]} if enable_angular_histograms else {}),
         }
 elif category_mode == "high_purity_study":
