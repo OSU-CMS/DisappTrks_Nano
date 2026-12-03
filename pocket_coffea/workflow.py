@@ -500,27 +500,29 @@ def _muon_tau_trigger_mask(events, year):
     return _hlt_or_mask(events, (tau_cross_trigger_for_year(year),))
 
 
+MET_TRIGGER_PATH_NAMES = (
+    "MET105_IsoTrk50",
+    "MET120_IsoTrk50",
+    "PFMET105_IsoTrk50",
+    "PFMET120_PFMHT120_IDTight",
+    "PFMET130_PFMHT130_IDTight",
+    "PFMET140_PFMHT140_IDTight",
+    "PFMET120_PFMHT120_IDTight_PFHT60",
+    "PFMETNoMu110_PFMHTNoMu110_IDTight_FilterHF",
+    "PFMETNoMu120_PFMHTNoMu120_IDTight_FilterHF",
+    "PFMETNoMu130_PFMHTNoMu130_IDTight_FilterHF",
+    "PFMETNoMu140_PFMHTNoMu140_IDTight_FilterHF",
+    "PFMETNoMu120_PFMHTNoMu120_IDTight_PFHT60",
+    "PFMETNoMu120_PFMHTNoMu120_IDTight",
+    "PFMETNoMu130_PFMHTNoMu130_IDTight",
+    "PFMETNoMu140_PFMHTNoMu140_IDTight",
+    "PFMET250_HBHECleaned",
+    "PFMET300_HBHECleaned",
+)
+
+
 def _met_trigger_mask(events):
-    names = (
-        "MET105_IsoTrk50",
-        "MET120_IsoTrk50",
-        "PFMET105_IsoTrk50",
-        "PFMET120_PFMHT120_IDTight",
-        "PFMET130_PFMHT130_IDTight",
-        "PFMET140_PFMHT140_IDTight",
-        "PFMET120_PFMHT120_IDTight_PFHT60",
-        "PFMETNoMu110_PFMHTNoMu110_IDTight_FilterHF",
-        "PFMETNoMu120_PFMHTNoMu120_IDTight_FilterHF",
-        "PFMETNoMu130_PFMHTNoMu130_IDTight_FilterHF",
-        "PFMETNoMu140_PFMHTNoMu140_IDTight_FilterHF",
-        "PFMETNoMu120_PFMHTNoMu120_IDTight_PFHT60",
-        "PFMETNoMu120_PFMHTNoMu120_IDTight",
-        "PFMETNoMu130_PFMHTNoMu130_IDTight",
-        "PFMETNoMu140_PFMHTNoMu140_IDTight",
-        "PFMET250_HBHECleaned",
-        "PFMET300_HBHECleaned",
-    )
-    return _hlt_or_mask(events, names)
+    return _hlt_or_mask(events, MET_TRIGGER_PATH_NAMES)
 
 
 def _leading_jet_delta_phi(events, phi):
@@ -1822,6 +1824,14 @@ class DisappTrksProcessor(BaseProcessorABC):
                 "DISAPPTRKS_W3_VETO_SF_DATA", "0"
             ).lower() in ("1", "true", "yes", "on")
 
+    def _trigger_path_histograms_enabled(self):
+        try:
+            return bool(self.params.disapptrks.trigger_path_histograms)
+        except Exception:
+            return os.environ.get(
+                "DISAPPTRKS_TRIGGER_PATH_HISTOGRAMS", "0"
+            ).lower() in ("1", "true", "yes", "on")
+
     def _pveto_ks_histograms_enabled(self):
         try:
             return bool(self.params.disapptrks.pveto_ks_histograms)
@@ -2753,6 +2763,16 @@ class DisappTrksProcessor(BaseProcessorABC):
             self.events["METTriggerEfficiency"] = ak.zip(
                 {"denominator": met_trigger_efficiency_denominator(self.events, self.events.AnalysisEvent)}
             )
+            if self._trigger_path_histograms_enabled():
+                # Per-path numerators (DISAPPTRKS_TRIGGER_PATH_HISTOGRAMS=1): MET-no-mu of denominator events firing
+                # each path; paths absent from an era's menu never fire.
+                denominator = self.events.METTriggerEfficiency["denominator"]
+                for path in MET_TRIGGER_PATH_NAMES:
+                    self.events[f"METTriggerPathMETNoMu_{path}"] = ak.where(
+                        denominator & _hlt_or_mask(self.events, (path,)),
+                        self.events.AnalysisEvent.METNoMu_pt,
+                        -1.0,
+                    )
         self.events["IsoTrackProbe"] = self.events.IsoTrack[
             base_probe_track_mask(self.events.IsoTrack)
         ]

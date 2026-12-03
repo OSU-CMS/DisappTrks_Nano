@@ -1526,6 +1526,19 @@ search_kinematics = Cut(
 
 # Defining the basic selection from the AN. The MET triggers are applied
 # as preselections which is why they do not show up here.
+def _basic_no_angular(events, params, **kwargs):
+    # Basic selection up to the leading-jet tight ID, i.e. without the max|dphi(jet,jet)| and
+    # |dphi(leading jet, MET-no-mu)| requirements (AN-18-311 Fig. 14, DISAPPTRKS_ANGULAR_HISTOGRAMS).
+    return search_event_cutflow_masks(events.AnalysisEvent)["event_leadingJetTightLepVeto"]
+
+
+basic_no_angular_selection = Cut(
+    name="basic_no_angular",
+    params={},
+    function=_basic_no_angular,
+)
+
+
 basic_event_selection = Cut(
     name="basic_event_selection",
     params={

@@ -316,6 +316,19 @@ enable_pveto_ks_histograms = os.environ.get(
 enable_scaled_met_histograms = os.environ.get(
     "DISAPPTRKS_SCALED_MET_HISTOGRAMS", "0"
 ).lower() in ("1", "true", "yes", "on")
+# DISAPPTRKS_TRIGGER_PATH_HISTOGRAMS=1 (met_trigger_efficiency): per-path numerators (AN-18-311 Figs. 68-71), the
+#   MET-no-mu of denominator events firing each signal MET path, so each path's efficiency can be formed against the
+#   denominator histogram. The two legs of MET105_IsoTrk50 (Fig. 67) are not possible: NanoAOD keeps no hltMET105 or
+#   IsoTrk50 filter objects.
+enable_trigger_path_histograms = os.environ.get(
+    "DISAPPTRKS_TRIGGER_PATH_HISTOGRAMS", "0"
+).lower() in ("1", "true", "yes", "on")
+# DISAPPTRKS_ANGULAR_HISTOGRAMS=1 (fake_tracks with DISAPPTRKS_FAKE_TRACK_CONTROL=basic; data, background MC or
+#   signal): category basic_no_angular (basic selection without the two angular cuts) with max|dphi(jet,jet)| and
+#   |dphi(leading jet, MET-no-mu)| (AN-18-311 Fig. 14).
+enable_angular_histograms = os.environ.get(
+    "DISAPPTRKS_ANGULAR_HISTOGRAMS", "0"
+).lower() in ("1", "true", "yes", "on")
 # Z-control signed d0 x layer x track selection (candidate / candidate without same-flavor veto / disappearing).
 enable_fake_d0_sel_study = os.environ.get(
     "DISAPPTRKS_FAKE_D0_SEL_STUDY", "0"
@@ -441,6 +454,8 @@ parameters["disapptrks"] = {
     "w3_veto_sf_data": enable_w3_veto_sf_data,
     "pveto_ks_histograms": enable_pveto_ks_histograms,
     "scaled_met_histograms": enable_scaled_met_histograms,
+    "trigger_path_histograms": enable_trigger_path_histograms,
+    "angular_histograms": enable_angular_histograms,
     "fake_trigmatch_study": enable_fake_trigmatch_study,
     "dedx_scan": enable_dedx_scan,
     "dedx_max_over_median": dedx_max_over_median,
@@ -892,6 +907,8 @@ def _categories_with_exact_or_prefix(categories, exact=(), prefixes=()):
     }
 
 
+from cuts import basic_no_angular_selection  # noqa: E402  (DISAPPTRKS_ANGULAR_HISTOGRAMS)
+
 fake_track_basic_categories = _categories_with_exact_or_prefix(
     fake_track_categories,
     exact=("fake_basic3hits_d0_signal", "fake_basic3hits_d0_sideband"),
@@ -1013,6 +1030,7 @@ elif category_mode == "fake_tracks":
         selected_categories = {
             **common_categories,
             **fake_track_basic_categories,
+            **({"basic_no_angular": [basic_no_angular_selection]} if enable_angular_histograms else {}),
         }
 elif category_mode == "high_purity_study":
     if fake_track_control_mode not in ("zmumu", "zee"):
@@ -1269,6 +1287,8 @@ def _variables_for_mode(mode, variables):
         fake_track_prefixes = (*fake_track_prefixes, "ecaloStudy_")
     if enable_ecalo_cutflow:
         fake_track_prefixes = (*fake_track_prefixes, "ecaloCutflow_")
+    if enable_angular_histograms:
+        fake_track_prefixes = (*fake_track_prefixes, "angular_")
     prefixes_by_mode = {
         "muon_pveto": ("nMuon",),
         "electron_pveto": ("nElectron",),
@@ -2034,6 +2054,27 @@ if category_mode == "met_trigger_efficiency":
         only_categories=["met_trigger_denominator", "met_trigger_numerator"],
     )
 
+if category_mode == "met_trigger_efficiency" and enable_trigger_path_histograms:
+    for _path in met_hlt.params["paths"]:
+        met_trigger_efficiency_variables[f"metTriggerEfficiency_path_{_path}"] = HistConf(
+            [Axis(coll="events", field=f"METTriggerPathMETNoMu_{_path}", bins=200, start=0.0, stop=1000.0,
+                  label=f"MET-no-mu, denominator events firing HLT_{_path} [GeV]")],
+            only_categories=["met_trigger_denominator"],
+        )
+
+angular_variables = {}
+if enable_angular_histograms and category_mode == "fake_tracks" and fake_track_control_mode == "basic":
+    angular_variables["angular_dijetMaxDeltaPhi"] = HistConf(
+        [Axis(coll="AnalysisEvent", field="dijetMaxDeltaPhi", bins=32, start=0.0, stop=3.2,
+              label=r"max $|\Delta\phi_{jet,jet}|$")],
+        only_categories=["basic_no_angular"],
+    )
+    angular_variables["angular_leadingJetMETNoMuDeltaPhi"] = HistConf(
+        [Axis(coll="AnalysisEvent", field="leadingJetMETNoMuDeltaPhi", bins=32, start=0.0, stop=3.2,
+              label=r"$|\Delta\phi$(leading jet, MET-no-mu)$|$")],
+        only_categories=["basic_no_angular"],
+    )
+
 isr_zmumu_variables = {}
 if category_mode == "isr_zmumu":
     # Fine binning; the scale-factor script merges bins to the target statistical precision.
@@ -2612,6 +2653,7 @@ cfg = Configurator(
         **missing_hits_control_variables,
         **isr_zmumu_variables,
         **met_trigger_efficiency_variables,
+        **angular_variables,
         **(fake_sideband_track_variables if enable_fake_sideband_histograms else {}),
         **fake_d0_study_variables,
         **w3_veto_sf_variables,
