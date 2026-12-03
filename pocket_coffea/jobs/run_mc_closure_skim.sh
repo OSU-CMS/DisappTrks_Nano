@@ -51,6 +51,10 @@ PY
     python -m pocket_coffea.scripts.runner run --cfg config.py --outputdir $out $execopts > ${out//\//_}.log 2>&1
   rc=$?
   echo "=== END $era $sample exit=$rc $(date)"
-  [ $rc = 0 ] && python jobs/check_complete.py "$out" "$json"
+  if [ $rc = 0 ]; then
+    # Completeness against this group's datasets only (the full BkgMC list holds all 7 groups).
+    python -c "import json; d = json.load(open('$json')); json.dump({k: v for k, v in d.items() if v['metadata']['sample'] == '$sample'}, open('$out/group_definition.json', 'w'), indent=1)"
+    python jobs/check_complete.py "$out" "$out/group_definition.json"
+  fi
 done
 echo "ALL_DONE_mc_closure_skim"
