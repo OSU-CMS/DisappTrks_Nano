@@ -1103,6 +1103,19 @@ has_met_trigger_efficiency_denominator = Cut(
 )
 
 
+def _make_signal_trigger_turnon_cut(layer):
+    def _has_denominator(events, params, **kwargs):
+        return events.SignalTriggerTurnOn[layer]
+
+    return Cut(name=f"signal_trigger_turnon_denominator_{layer}", params={}, function=_has_denominator)
+
+
+# signal_trigger_turnon mode: legacy GrandOrDenominatorTrk per layer bin (selections.signal_trigger_turnon_denominator)
+signal_trigger_turnon_denominator_cuts = {
+    layer: _make_signal_trigger_turnon_cut(layer) for layer in ("NLayers4", "NLayers5", "NLayers6plus")
+}
+
+
 def _has_isr_zmumu(events, params, **kwargs):
     return events.ISRZMuMu["pass"]
 

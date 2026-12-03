@@ -2057,6 +2057,31 @@ def met_trigger_efficiency_denominator(events, analysis_event):
     return has_muon & central
 
 
+def signal_trigger_turnon_denominator(tracks, analysis_event, *, layer):
+    """Legacy ``GrandOrDenominatorTrk`` (TriggerAnalysisSelections.py) in one layer bin, for the signal-MC MET-trigger
+    turn-on per track length behind the legacy ``TriggerTurnOnSystematic``: a central leading jet
+    (cutLeadJetCentral) and >= 1 track with pT > 55, |eta| < 2.5, high purity in the layer bin, |d0| < 0.02,
+    |dz| < 0.5, >= 4 valid pixel and >= 4 valid hits, no missing inner or middle hits (uncorrected, legacy
+    NoDrop) and charged PF isolation < 0.05 (the Nano stand-in for the legacy trackIsoNoPUDRp3/pt < 0.01, as in
+    the search selection). No trigger and no MET requirement."""
+    import awkward as ak
+
+    track = (
+        (tracks.pt > 55.0)
+        & (abs(tracks.eta) < 2.5)
+        & analysis_layer_mask(tracks, layer)
+        & (abs(tracks.dxy) < 0.02)
+        & (abs(tracks.dz) < 0.5)
+        & (tracks.hp_nValidPixelHits >= 4)
+        & (tracks.hp_nValidHits >= 4)
+        & (tracks.missingInnerHits == 0)
+        & (tracks.missingMiddleHits == 0)
+        & (tracks.pfRelIso03_chg < 0.05)
+    )
+    central = (abs(analysis_event.leadingJet_eta) <= 2.4) | (analysis_event.leadingJet_pt < 0)
+    return central & ak.any(track, axis=1)
+
+
 def isr_zmumu_muons(events):
     """Muons passing the legacy ZtoMuMu muon cuts (pT > 26, |eta| < 2.1, tight ID, tight PF isolation)."""
     muons = events.Muon

@@ -30,6 +30,7 @@ from pocket_coffea.utils.configurator import Configurator
 
 import cuts
 import isr_weights
+import met_trigger_weights
 import pileup_weights
 import workflow
 from cuts import (
@@ -79,6 +80,7 @@ from cuts import (
     has_isr_zmumu,
     has_isr_zmumu_jet,
     has_met_trigger_efficiency_denominator,
+    signal_trigger_turnon_denominator_cuts,
     has_missing_hits_ctrl_track_no_inner_middle,
     has_missing_hits_muon_ctrl_track,
     has_muon_veto_os_mass10_pair,
@@ -102,6 +104,7 @@ from workflow import DisappTrksProcessor
 cloudpickle.register_pickle_by_value(cuts)
 cloudpickle.register_pickle_by_value(pileup_weights)
 cloudpickle.register_pickle_by_value(isr_weights)
+cloudpickle.register_pickle_by_value(met_trigger_weights)
 cloudpickle.register_pickle_by_value(workflow)
 # Dask workers can run in a slightly different import context inside the LPC
 # container. Ship local analysis modules by value instead of requiring workers
@@ -533,6 +536,9 @@ def _skim_cuts_for_mode(mode, sample):
     if mode == "met_trigger_efficiency":
         # Muon PD data and W->lnu MC (legacy triggersSingleMu)
         return [single_muon_hlt]
+    if mode == "signal_trigger_turnon":
+        # no trigger: the MET trigger OR is the numerator category's cut
+        return []
     return []
 
 
@@ -1172,6 +1178,14 @@ elif category_mode == "met_trigger_efficiency":
         "met_trigger_denominator": [has_met_trigger_efficiency_denominator],
         "met_trigger_numerator": [has_met_trigger_efficiency_denominator, met_hlt],
     }
+elif category_mode == "signal_trigger_turnon":
+    # Signal-MC MET-trigger turn-on per track length (legacy TriggerTurnOnSystematic, SYST trigger turn-on): per
+    # layer bin, the legacy GrandOrDenominatorTrk selection without and with the signal MET trigger OR (met_hlt).
+    # The systematic reweights the selected signal's MET-no-mu by eff(NLayers4|5) / eff(NLayers6plus).
+    selected_categories = {"inclusive": common_categories["inclusive"]}
+    for _layer, _cut in signal_trigger_turnon_denominator_cuts.items():
+        selected_categories[f"turnon_denominator_{_layer}"] = [_cut]
+        selected_categories[f"turnon_numerator_{_layer}"] = [_cut, met_hlt]
 elif category_mode == "all":
     selected_categories = {
         **common_categories,
@@ -1194,7 +1208,7 @@ else:
         "tau_ele_pmiss_poffline, tau_pmiss_poffline, tau_trigger_probability, "
         "fake_tracks, high_purity_study, z_sideband_skim, z_control_skim, muon_backgrounds, "
         "egamma_backgrounds, fiducial_maps, signal_acceptance, search_region, "
-        "missing_hits_control, isr_zmumu, met_trigger_efficiency, all."
+        "missing_hits_control, isr_zmumu, met_trigger_efficiency, signal_trigger_turnon, all."
     )
 
 selected_categories = {
@@ -1331,6 +1345,7 @@ def _variables_for_mode(mode, variables):
         "missing_hits_control": ("missingHits",),
         "isr_zmumu": ("isrZMuMu",),
         "met_trigger_efficiency": ("metTriggerEfficiency",),
+        "signal_trigger_turnon": ("signalTriggerTurnOn",),
     }
     prefixes = prefixes_by_mode.get(mode)
     if prefixes is None:
@@ -2053,6 +2068,15 @@ if category_mode == "met_trigger_efficiency":
               label=r"$p_{T}^{miss,\mu\!\!\!/}$ [GeV]")],
         only_categories=["met_trigger_denominator", "met_trigger_numerator"],
     )
+signal_trigger_turnon_variables = {}
+if category_mode == "signal_trigger_turnon":
+    # Same fine binning as metTriggerEfficiency_METNoMu; the turn-on script merges to the SF bins.
+    signal_trigger_turnon_variables["signalTriggerTurnOn_METNoMu"] = HistConf(
+        [Axis(coll="AnalysisEvent", field="METNoMu_pt", bins=200, start=0.0, stop=1000.0,
+              label=r"$p_{T}^{miss,\mu\!\!\!/}$ [GeV]")],
+        only_categories=[f"turnon_{_kind}_{_layer}" for _kind in ("denominator", "numerator")
+                         for _layer in ("NLayers4", "NLayers5", "NLayers6plus")],
+    )
 
 if category_mode == "met_trigger_efficiency" and enable_trigger_path_histograms:
     for _path in met_hlt.params["paths"]:
@@ -2564,6 +2588,24 @@ if enable_signal_isr:
     _signal_inclusive = signal_pileup_bysample.get("SIGNAL_Chargino", {}).get("inclusive", [])
     signal_pileup_bysample = {"SIGNAL_Chargino": {"inclusive": [*_signal_inclusive, "isr"]}}
 
+# Opt-in signal MET-trigger scale factor (SIG-05) with its data/MC variations, Run 2 method (legacy
+# TriggerWeightProducer grandOrWeight, in Run 2's default MC weights): Muon-data / W->lnu-MC efficiency of
+# the MET trigger OR at the event's MET-no-mu (met_trigger_weights.py). Period from the dataset year, or the
+# pileup target year for the 2023D-template runs. Off by default, so outputs are unchanged.
+enable_signal_met_trigger = _env_flag("DISAPPTRKS_SIGNAL_MET_TRIGGER")
+if enable_signal_met_trigger:
+    weights_classes = [
+        *weights_classes,
+        met_trigger_weights.make_met_trigger_weight(
+            met_trigger_weights.load_scale_factors(
+                os.environ.get("DISAPPTRKS_MET_TRIGGER_SF_FILE", met_trigger_weights.DEFAULT_PATH)
+            ),
+            target_period=pileup_target_year,
+        ),
+    ]
+    _signal_inclusive = signal_pileup_bysample.get("SIGNAL_Chargino", {}).get("inclusive", [])
+    signal_pileup_bysample = {"SIGNAL_Chargino": {"inclusive": [*_signal_inclusive, "met_trigger_sf"]}}
+
 
 # Opt-in official jet energy corrections (2026-10-28). The OSUv2 2023 data Nano was produced with
 # 130X_dataRun3_PromptAnalysis_v1, whose JECs leave 2023C/D data jets ~10-15% low vs MC (Z+jet balance);
@@ -2654,6 +2696,7 @@ cfg = Configurator(
         **isr_zmumu_variables,
         **met_trigger_efficiency_variables,
         **angular_variables,
+        **signal_trigger_turnon_variables,
         **(fake_sideband_track_variables if enable_fake_sideband_histograms else {}),
         **fake_d0_study_variables,
         **w3_veto_sf_variables,

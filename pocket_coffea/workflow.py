@@ -23,6 +23,7 @@ from disapptrks.selections import (
     met_no_mu_puppi,
     isr_zmumu_candidate,
     met_trigger_efficiency_denominator,
+    signal_trigger_turnon_denominator,
     isr_zmumu_muons,
     add_isotrack_derived_fields,
     apply_hit_drop_correction,
@@ -2773,6 +2774,17 @@ class DisappTrksProcessor(BaseProcessorABC):
                         self.events.AnalysisEvent.METNoMu_pt,
                         -1.0,
                     )
+        if self._category_mode() == "signal_trigger_turnon":
+            # Signal-MC MET-trigger turn-on per track length (legacy TriggerTurnOnSystematic): the legacy
+            # GrandOrDenominatorTrk selection per layer bin; the trigger OR is the numerator category's cut.
+            self.events["SignalTriggerTurnOn"] = ak.zip(
+                {
+                    _layer: signal_trigger_turnon_denominator(
+                        self.events.IsoTrack, self.events.AnalysisEvent, layer=_layer
+                    )
+                    for _layer in ("NLayers4", "NLayers5", "NLayers6plus")
+                }
+            )
         self.events["IsoTrackProbe"] = self.events.IsoTrack[
             base_probe_track_mask(self.events.IsoTrack)
         ]
