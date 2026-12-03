@@ -22,7 +22,7 @@ fi
   echo "commit: $(git -C "$ROOT" rev-parse HEAD)"; echo "source: $ROOT/pocket_coffea/$OUT"; cat "$OUT/COMPLETENESS.txt"; } > "$OUT/DELIVERED.txt"
 eos root://cmseos.fnal.gov mkdir -p "$DEST"
 LOG=${OUT//\//_}.log
-for f in output_all.coffea config.json parameters_dump.yaml logfile.log COMPLETENESS.txt DELIVERED.txt; do
+for f in output_all.coffea skimmed_dataset_definition.json config.json parameters_dump.yaml logfile.log COMPLETENESS.txt DELIVERED.txt; do
   [ -f "$OUT/$f" ] && xrdcp -s "$OUT/$f" "root://cmseos.fnal.gov/$DEST/$f"
 done
 [ -f "$LOG" ] && xrdcp -s "$LOG" "root://cmseos.fnal.gov/$DEST/job.log"

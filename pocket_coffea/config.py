@@ -75,6 +75,7 @@ from cuts import (
     tau_pveto_diagnostic_cuts,
     z_sideband_skim_cuts,
     z_control_skim_cuts,
+    mc_closure_skim_cut,
 )
 from cuts import (
     has_isr_zmumu,
@@ -777,6 +778,14 @@ if category_mode == "z_control_skim":
     if not skim_output:
         raise ValueError("z_control_skim requires DISAPPTRKS_SKIM_OUTPUT to name the ROOT output directory")
     skim_cuts = [z_control_skim_cuts[fake_track_control_mode]]
+if category_mode == "mc_closure_skim":
+    # Background-MC closure skim: OR of the MET, single-lepton and mu+tau triggers, pruned collections.
+    if str(dataset_sample or "").startswith("DATA"):
+        raise ValueError("mc_closure_skim is for background MC only")
+    skim_output = os.environ.get("DISAPPTRKS_SKIM_OUTPUT")
+    if not skim_output:
+        raise ValueError("mc_closure_skim requires DISAPPTRKS_SKIM_OUTPUT to name the ROOT output directory")
+    skim_cuts = [mc_closure_skim_cut]
 if os.environ.get("DISAPPTRKS_DISABLE_HLT_SKIM", "").lower() in ("1", "true", "yes", "on"):
     skim_cuts = []
 enable_generic_diagnostics = enable_search_diagnostics and (
@@ -1048,6 +1057,8 @@ elif category_mode == "z_sideband_skim":
     selected_categories = {"inclusive": common_categories["inclusive"]}
 elif category_mode == "z_control_skim":
     selected_categories = {"inclusive": common_categories["inclusive"]}
+elif category_mode == "mc_closure_skim":
+    selected_categories = {"inclusive": common_categories["inclusive"]}
 elif category_mode == "muon_backgrounds":
     selected_categories = {
         **common_categories,
@@ -1206,7 +1217,7 @@ else:
         "tau_mu_pveto, tau_ele_pveto, muon_pmiss_poffline, "
         "electron_pmiss_poffline, tau_mu_pmiss_poffline, "
         "tau_ele_pmiss_poffline, tau_pmiss_poffline, tau_trigger_probability, "
-        "fake_tracks, high_purity_study, z_sideband_skim, z_control_skim, muon_backgrounds, "
+        "fake_tracks, high_purity_study, z_sideband_skim, z_control_skim, mc_closure_skim, muon_backgrounds, "
         "egamma_backgrounds, fiducial_maps, signal_acceptance, search_region, "
         "missing_hits_control, isr_zmumu, met_trigger_efficiency, signal_trigger_turnon, all."
     )
@@ -1318,6 +1329,7 @@ def _variables_for_mode(mode, variables):
         "high_purity_study": ("highPurityStudy",),
         "z_sideband_skim": (),
         "z_control_skim": (),
+        "mc_closure_skim": (),
         "muon_backgrounds": (
             "nMuon",
             "nTauMu",

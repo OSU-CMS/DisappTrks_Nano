@@ -391,6 +391,13 @@ SKIM_DROP_COLLECTIONS = frozenset((
     "DeepMETResolutionTune", "TrkMET", "CaloMET", "FsrPhoton",
 ))
 
+# Background-MC closure skim: also drop generator-level branches no analysis code reads (checked 2026-12-03):
+# ~0.29 kB of the ~2.95 kB/event. GenPart, GenJet, LHE, Generator, genWeight, Pileup stay (truth matching, weights).
+MC_CLOSURE_SKIM_DROP_COLLECTIONS = SKIM_DROP_COLLECTIONS | frozenset((
+    "LHEPdfWeight", "LHEScaleWeight", "LHEReweightingWeight", "LHEPart", "GenJetAK8", "SubGenJetAK8", "GenProton",
+    "GenDressedLepton",
+))
+
 Z_MASS = 91.1876
 
 JET_VETO_MAP_FILES = {
@@ -1702,7 +1709,7 @@ class DisappTrksProcessor(BaseProcessorABC):
         explicit temporary directory and retain the upstream output metadata.
         """
 
-        if self._category_mode() not in ("z_sideband_skim", "z_control_skim"):
+        if self._category_mode() not in ("z_sideband_skim", "z_control_skim", "mc_closure_skim"):
             return super().export_skimmed_chunk()
 
         if self._isMC:
@@ -1733,9 +1740,11 @@ class DisappTrksProcessor(BaseProcessorABC):
             local_path = os.path.join(scratch, filename)
             with uproot.recreate(local_path, compression=uproot.ZSTD(5)) as fout:
                 events_out = self.events
-                if self._category_mode() == "z_control_skim":
+                if self._category_mode() in ("z_control_skim", "mc_closure_skim"):
                     # Drop collections no analysis code or calibrator reads (checked 2026-11-23; ~38% of the event).
-                    events_out = events_out[[f for f in events_out.fields if f not in SKIM_DROP_COLLECTIONS]]
+                    drop = (MC_CLOSURE_SKIM_DROP_COLLECTIONS if self._category_mode() == "mc_closure_skim"
+                            else SKIM_DROP_COLLECTIONS)
+                    events_out = events_out[[f for f in events_out.fields if f not in drop]]
                 fout["Events"] = uproot_writeable(events_out)
             copy_file(
                 filename,

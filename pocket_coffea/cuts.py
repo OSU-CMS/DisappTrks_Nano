@@ -1207,6 +1207,30 @@ met_hlt = Cut(
     function=_met_hlt,
 )
 
+
+def _mc_closure_skim(events, params, year, sample=None, **kwargs):
+    """Loose raw-Nano skim for the background-MC closure tests (category mode mc_closure_skim).
+
+    The OR of every trigger preselection the fake-track and lepton-background modes apply to MC: the signal MET
+    trigger OR (basic selection), IsoMu24 and Ele32 (Z controls, lepton tag-and-probe, single-lepton controls)
+    and the year's mu+tau cross trigger (tau trigger probability). No offline requirement, so the skim stays
+    loose under every later object calibration and variation. W->lnu keeps only the MET trigger OR: its
+    single-lepton-triggered events enter none of the closure tests (the lepton closure uses ttbar; the Z controls
+    get nothing from W) and would be ~0.75 TB of the ~4 TB skim.
+    """
+    met = _hlt_or(events, met_hlt.params["paths"])
+    if sample == "MC_WtoLNu":
+        return met
+    return (
+        met
+        | _hlt_or(events, single_muon_hlt.params["paths"])
+        | _hlt_or(events, single_electron_hlt.params["paths"])
+        | _hlt_or(events, (tau_cross_trigger_for_year(year),))
+    )
+
+
+mc_closure_skim_cut = Cut(name="mc_closure_skim", params={}, function=_mc_closure_skim)
+
 # Missing-hits correction control regions (legacy MuonCtrlSelection and
 # HitsSystematicsCtrlSelection), built in the missing_hits_control mode.
 has_missing_hits_muon_ctrl_track = Cut(
