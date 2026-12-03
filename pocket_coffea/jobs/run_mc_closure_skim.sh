@@ -23,7 +23,18 @@ for j in "${LIST[@]}"; do
   [ -f "$json" ] || { echo "MISSING $json"; exit 1; }
   out=analysis_output/${era}/mc_closure_skim/${sample}_${TAG}
   dest=$EOSB/${era}/mc_closure_${TAG}/${sample}
-  if [ -e "$out/skimmed_dataset_definition.json" ]; then echo "SKIP $out (exists)"; continue; fi
+  if [ -e "$out/skimmed_dataset_definition.json" ]; then
+    # Finished before the per-group check (5f0ef98) and still marked INCOMPLETE: recheck against this group's
+    # datasets only, without reprocessing.
+    if [ "$SMOKE" != 1 ] && [ -f "$out/output_all.coffea" ] && ! grep -qx COMPLETE "$out/COMPLETENESS.txt" 2>/dev/null; then
+      echo "RECHECK $out"
+      python -c "import json; d = json.load(open('$json')); json.dump({k: v for k, v in d.items() if v['metadata']['sample'] == '$sample'}, open('$out/group_definition.json', 'w'), indent=1)"
+      python jobs/check_complete.py "$out" "$out/group_definition.json"
+    else
+      echo "SKIP $out (exists)"
+    fi
+    continue
+  fi
   if xrdfs root://cmseos.fnal.gov ls "${dest#root://cmseos.fnal.gov/}" >/dev/null 2>&1; then
     echo "REFUSE: $dest already exists on EOS (a previous attempt?) -- ask Matt before removing it"; continue
   fi
