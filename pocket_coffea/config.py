@@ -936,15 +936,21 @@ if enable_fake_mc_closure and (
     category_mode != "fake_tracks" or str(dataset_sample or "").startswith("DATA")
 ):
     raise ValueError("DISAPPTRKS_FAKE_MC_CLOSURE is for fake_tracks mode on background MC only")
-# Basic-selection closure categories: the basic selection AND the per-layer count (the d0 signal region of the basic
-# selection is the blinded search region, so these exist only for MC; guarded above).
+# Basic-selection closure categories: the MET trigger OR, the basic selection and the per-layer count (the d0 signal
+# region of the basic selection is the blinded search region, so these exist only for MC; guarded above). The MET
+# trigger is explicit here because in data it comes from the JetMET preselection (_skim_cuts_for_mode), which MC
+# does not get: basic_selection alone has no trigger on MC. closure_basic_selection is the MC N_basic.
 fake_mc_closure_basic_categories = {
-    f"closure_basic_sr{_kind}_{_layer}": [
-        basic_event_selection,
-        cuts._make_count_cut(f"closure_basic_sr{_kind}_{_layer}", f"nFakeClosureSR{_field}_{_layer}"),
-    ]
-    for _layer in ("NLayers4", "NLayers5", "NLayers6plus")
-    for _kind, _field in (("", ""), ("_anfake", "AnFake"))
+    "closure_basic_selection": [met_hlt, basic_event_selection],
+    **{
+        f"closure_basic_sr{_kind}_{_layer}": [
+            met_hlt,
+            basic_event_selection,
+            cuts._make_count_cut(f"closure_basic_sr{_kind}_{_layer}", f"nFakeClosureSR{_field}_{_layer}"),
+        ]
+        for _layer in ("NLayers4", "NLayers5", "NLayers6plus")
+        for _kind, _field in (("", ""), ("_anfake", "AnFake"))
+    },
 } if enable_fake_mc_closure else {}
 fake_mc_closure_z_categories = {
     _ctrl: {
