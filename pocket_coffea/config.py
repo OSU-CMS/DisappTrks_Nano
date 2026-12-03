@@ -328,8 +328,9 @@ enable_trigger_path_histograms = os.environ.get(
     "DISAPPTRKS_TRIGGER_PATH_HISTOGRAMS", "0"
 ).lower() in ("1", "true", "yes", "on")
 # DISAPPTRKS_ANGULAR_HISTOGRAMS=1 (fake_tracks with DISAPPTRKS_FAKE_TRACK_CONTROL=basic; data, background MC or
-#   signal): category basic_no_angular (basic selection without the two angular cuts) with max|dphi(jet,jet)| and
-#   |dphi(leading jet, MET-no-mu)| (AN-18-311 Fig. 14).
+#   signal): category basic_no_angular (MET trigger OR + basic selection without the two angular cuts) with
+#   max|dphi(jet,jet)| and |dphi(leading jet, MET-no-mu)| (AN-18-311 Fig. 14). met_hlt is in the category itself
+#   because fake_tracks mode only skims data on it, so MC would otherwise have no trigger requirement.
 enable_angular_histograms = os.environ.get(
     "DISAPPTRKS_ANGULAR_HISTOGRAMS", "0"
 ).lower() in ("1", "true", "yes", "on")
@@ -1079,7 +1080,7 @@ elif category_mode == "fake_tracks":
             **common_categories,
             **fake_track_basic_categories,
             **fake_mc_closure_basic_categories,
-            **({"basic_no_angular": [basic_no_angular_selection]} if enable_angular_histograms else {}),
+            **({"basic_no_angular": [met_hlt, basic_no_angular_selection]} if enable_angular_histograms else {}),
         }
 elif category_mode == "high_purity_study":
     if fake_track_control_mode not in ("zmumu", "zee"):

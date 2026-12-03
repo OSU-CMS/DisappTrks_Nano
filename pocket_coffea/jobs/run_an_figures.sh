@@ -9,9 +9,9 @@
 #                                          (DISAPPTRKS_ANGULAR_HISTOGRAMS, fake_tracks basic control)
 #       data:   JetMET data, any era       -> analysis_output/<era>/fake_tracks/basic_angular_v1
 #       bkgmc:  2023D background MC reweighted to the era's pileup (ERAS within 2024,2025,2026)
-#                                          -> analysis_output/2023D/fake_tracks/basic_angular_bkgmc_pu<era>_v1
+#                                          -> analysis_output/2023D/fake_tracks/basic_angular_bkgmc_pu<era>_v2
 #       signal: 2023D signal, ctau 100 cm, same reweighting
-#                                          -> analysis_output/2023D/fake_tracks/basic_angular_signal_pu<era>_v1
+#                                          -> analysis_output/2023D/fake_tracks/basic_angular_signal_pu<era>_v2
 #   ERAS=a,b (required), SMOKE=1 (1 file and 1 chunk per dataset, iterative, tag suffix _smoke), SCALEOUT_MAX=100
 source /srv/.bashrc >/dev/null 2>&1
 export X509_USER_PROXY=${X509_USER_PROXY:-/uscms/home/$(id -un)/x509up_u$(id -u)}
@@ -37,7 +37,7 @@ for era in ${ERAS//,/ }; do
                          flags="$BASIC DISAPPTRKS_ANGULAR_HISTOGRAMS=1"
                          if [ "$KIND" = bkgmc ]; then json=datasets/eos_2023D_BkgMC_OSUv3.json   # all background samples
                          else json=datasets/eos_signal_ctau100_2023D_OSUv3.json; sample=SIGNAL_Chargino; fi
-                         out=analysis_output/2023D/fake_tracks/basic_angular_${KIND}_pu${era}_v1 ;;
+                         out=analysis_output/2023D/fake_tracks/basic_angular_${KIND}_pu${era}_v2 ;;
     *) echo "JOB=trigger_paths KIND=data|wjets, or JOB=angular KIND=data|bkgmc|signal"; exit 1 ;;
   esac
   out=${out}${SFX}
