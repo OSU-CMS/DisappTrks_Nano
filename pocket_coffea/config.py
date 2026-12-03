@@ -344,6 +344,12 @@ enable_fake_d0_sel_study = os.environ.get(
 enable_fake_mc_closure = os.environ.get(
     "DISAPPTRKS_FAKE_MC_CLOSURE", "0"
 ).lower() in ("1", "true", "yes", "on")
+# Lepton-background MC closure (background MC only; Run 2 relaxed selection): control tracks pT > 35 GeV for e/mu,
+# no event jet cuts in N_ctrl, no >= 3 missing-outer-hits in the T&P P_veto pass, and in search_region the
+# closure_lepton_observed_<flavor>_<layer> categories (generator-flavor-matched relaxed candidate tracks).
+enable_lepton_mc_closure = os.environ.get(
+    "DISAPPTRKS_LEPTON_MC_CLOSURE", "0"
+).lower() in ("1", "true", "yes", "on")
 # Z-control counts with/without the tag trigger-object match (event-count categories only).
 enable_fake_trigmatch_study = os.environ.get(
     "DISAPPTRKS_FAKE_TRIGMATCH_STUDY", "0"
@@ -461,6 +467,7 @@ parameters["disapptrks"] = {
     "fake_d0_track_table": enable_fake_d0_track_table,
     "fake_d0_sel_study": enable_fake_d0_sel_study,
     "fake_mc_closure": enable_fake_mc_closure,
+    "lepton_mc_closure": enable_lepton_mc_closure,
     "ecalo_study": enable_ecalo_study,
     "ecalo_cutflow": enable_ecalo_cutflow,
     "w3_veto_sf_data": enable_w3_veto_sf_data,
@@ -962,6 +969,9 @@ fake_mc_closure_z_categories = {
     for _ctrl, _key in (("zmumu", "ZMuMu"), ("zee", "Zee"))
 } if enable_fake_mc_closure else {"zmumu": {}, "zee": {}}
 
+if enable_lepton_mc_closure and str(dataset_sample or "").startswith("DATA"):
+    raise ValueError("DISAPPTRKS_LEPTON_MC_CLOSURE is for background MC only")
+
 fake_track_basic_categories = _categories_with_exact_or_prefix(
     fake_track_categories,
     exact=("fake_basic3hits_d0_signal", "fake_basic3hits_d0_sideband"),
@@ -1176,6 +1186,15 @@ elif category_mode == "search_region":
             staged_search_layer_cuts[f"candidate_track_{_layer}"],
             signal_acceptance_layer_cuts[f"signal_selection_with_high_purity_{_layer}"],
         ]
+        if enable_lepton_mc_closure and _layer != "combinedBins":
+            selected_categories[f"closure_lepton_relaxed_basic_{_layer}"] = [cuts.lepton_closure_met_only_selection]
+            for _flavor in ("electron", "muon", "tau"):
+                selected_categories[f"closure_lepton_observed_{_flavor}_{_layer}"] = [
+                    cuts.lepton_closure_met_only_selection,
+                    cuts._make_count_cut(
+                        f"closure_lepton_observed_{_flavor}_{_layer}", f"nLeptonClosureObserved_{_flavor}_{_layer}"
+                    ),
+                ]
         if search_missing_outer_columns:
             # SYST-08: the same chain with only the >= 3 missing-outer-hits cut
             # removed (legacy DisTrkNoNMissOut<layer>); columns below.

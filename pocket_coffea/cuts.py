@@ -1231,6 +1231,16 @@ def _mc_closure_skim(events, params, year, sample=None, **kwargs):
 
 mc_closure_skim_cut = Cut(name="mc_closure_skim", params={}, function=_mc_closure_skim)
 
+
+def _lepton_closure_met_only(events, params, **kwargs):
+    return events.AnalysisEvent.METNoMu_pt >= params["met_min"]
+
+
+# Lepton MC closure: the basic selection with every jet requirement removed (MET-no-mu >= 120 GeV only).
+lepton_closure_met_only_selection = Cut(
+    name="lepton_closure_met_only", params={"met_min": 120.0}, function=_lepton_closure_met_only
+)
+
 # Missing-hits correction control regions (legacy MuonCtrlSelection and
 # HitsSystematicsCtrlSelection), built in the missing_hits_control mode.
 has_missing_hits_muon_ctrl_track = Cut(

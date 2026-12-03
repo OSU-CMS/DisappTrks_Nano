@@ -552,10 +552,11 @@ def _lepton_background_track_mask(
     layer: str,
     matched_object_d_r=None,
     require_dedx_max_over_median: bool = True,
+    pt_min: float = 55.0,
 ):
     mask = base_probe_track_mask(
         tracks,
-        pt_min=55.0,
+        pt_min=pt_min,
         layer=layer,
         # Legacy TauTagPt55 explicitly removes cutTrkJetDeltaPhi because the
         # tau-matched track naturally lies in the reconstructed tau jet.
@@ -1131,6 +1132,27 @@ def _an_truth_fake_mask(events, tracks):
     gen = events.GenPart
     dr = minimum_delta_r(tracks, gen, gen.pt > 10.0)
     return ~((dr >= 0.0) & (dr < 0.1))
+
+
+LEPTON_CLOSURE_FLAVORS = {"electron": 11, "muon": 13, "tau": 15}
+
+
+def _gen_lepton_flavor(events, tracks, *, d_r_max: float = 0.1, pt_min: float = 10.0):
+    """Generator lepton flavor per track for the lepton MC closure (legacy promptOrTauDecayPdgId):
+    11 / 13 if a status-1 electron / muon with pT > 10 GeV that is prompt or from a prompt tau decay lies within
+    dR < 0.1, else 15 if a generator visible hadronic tau (GenVisTau) with pT > 10 GeV does, else 0."""
+    gen = events.GenPart
+    apid = abs(gen.pdgId)
+    prompt = ((gen.statusFlags & 1) > 0) | ((gen.statusFlags & (1 << 3)) > 0)  # isPrompt | isPromptTauDecayProduct
+    base = (gen.status == 1) & (gen.pt > pt_min) & prompt
+    flavor = ak.zeros_like(tracks.pt, dtype=np.int64)
+    if "GenVisTau" in events.fields:
+        d_r_tau = minimum_delta_r(tracks, events.GenVisTau, events.GenVisTau.pt > pt_min)
+        flavor = ak.where((d_r_tau >= 0.0) & (d_r_tau < d_r_max), 15, flavor)
+    for pdg in (13, 11):  # e/mu take precedence over a nearby visible tau
+        d_r = minimum_delta_r(tracks, gen, base & (apid == pdg))
+        flavor = ak.where((d_r >= 0.0) & (d_r < d_r_max), pdg, flavor)
+    return flavor
 
 
 def _track_truth_bin(events, tracks):
@@ -1895,6 +1917,12 @@ class DisappTrksProcessor(BaseProcessorABC):
                 "DISAPPTRKS_ECALO_STUDY", "0"
             ).lower() in ("1", "true", "yes", "on")
 
+    def _lepton_mc_closure_enabled(self):
+        try:
+            return bool(self.params.disapptrks.lepton_mc_closure)
+        except Exception:
+            return False
+
     def _fake_mc_closure_enabled(self):
         try:
             return bool(self.params.disapptrks.fake_mc_closure) and "GenPart" in self.events.fields
@@ -2242,6 +2270,7 @@ class DisappTrksProcessor(BaseProcessorABC):
             probes,
             tag_mass=tag_mass,
             probe_mass=probe_mass,
+            require_missing_outer_hits=not self._lepton_mc_closure_enabled(),
         )
         pveto_pass_mask = pass_mask_function(pairs) & _outside_fiducial_hot_spots(
             pairs, fiducial_hot_spots
@@ -2317,11 +2346,13 @@ class DisappTrksProcessor(BaseProcessorABC):
             met_up_pt, met_up_phi = met_no_mu_minus_lepton(self.events, tags, flavor=flavor, visible_pt=10.0)
         if required_event_mask is None:
             required_event_mask = ak.ones_like(event_quality, dtype=bool)
+        lepton_closure = self._lepton_mc_closure_enabled()
         tag_event = (
             event_quality
             & required_event_mask
             & (ak.num(tags) >= 1)
-            & _lepton_background_tag_pt55_event_mask(self.events.AnalysisEvent)
+            # Lepton MC closure (relaxed selection): no event-level jet requirements (legacy *TagPt35NoJetCuts).
+            & (True if lepton_closure else _lepton_background_tag_pt55_event_mask(self.events.AnalysisEvent))
         )
         offline_event = (
             tag_event
@@ -2344,6 +2375,8 @@ class DisappTrksProcessor(BaseProcessorABC):
                 layer=layer,
                 matched_object_d_r=matched_object_d_r,
                 require_dedx_max_over_median=self._lepton_background_dedx_cut_enabled(),
+                # Lepton MC closure: track pT > 35 GeV for electrons and muons (tau stays at 55, as in Run 2).
+                pt_min=35.0 if (lepton_closure and flavor in ("electron", "muon")) else 55.0,
             )
             track_mask = track_mask & _outside_fiducial_hot_spots(
                 self.events.IsoTrack,
@@ -2874,7 +2907,9 @@ class DisappTrksProcessor(BaseProcessorABC):
                 "firesTrigger",
             )
             muon_veto_pairs = build_muon_veto_tag_probe_pairs(
-                self.events.MuonTag, self.events.MuonVetoProbeTrack
+                self.events.MuonTag,
+                self.events.MuonVetoProbeTrack,
+                require_missing_outer_hits=not self._lepton_mc_closure_enabled(),
             )
             lepton_fiducial_hot_spots = self._fiducial_hot_spots("muon")
             muon_pveto_pass_no_fiducial_mask = muon_pveto_pair_pass_mask(
@@ -3274,6 +3309,22 @@ class DisappTrksProcessor(BaseProcessorABC):
         self.events["IsoTrackSearchHighPurity"] = self.events.IsoTrackSearch[
             self.events.IsoTrackSearch.isHighPurityTrack
         ]
+        if self._lepton_mc_closure_enabled() and "GenPart" in self.events.fields:
+            # Lepton MC closure "observed": candidate track + E_calo < 10 GeV (no >= 3 missing-outer-hits cut), track
+            # pT > 35 GeV for electrons/muons and > 55 GeV for taus, split by generator flavor; the event side
+            # (MET-no-mu >= 120 only, no jet cuts) is in the closure categories.
+            gen_flavor = _gen_lepton_flavor(self.events, self.events.IsoTrack)
+            for flavor, pdg in LEPTON_CLOSURE_FLAVORS.items():
+                relaxed = disappearing_track_selection_cutflow_masks(
+                    self.events.IsoTrack,
+                    require_dedx_max_over_median=require_search_dedx_cut,
+                    pt_min=55.0 if flavor == "tau" else 35.0,
+                )["track_calo10"]
+                if search_fiducial_mask is not None:
+                    relaxed = relaxed & search_fiducial_mask
+                for layer in PVETO_LAYERS:
+                    selected = relaxed & layer_mask(self.events.IsoTrack, layer) & (gen_flavor == pdg)
+                    self.events[f"nLeptonClosureObserved_{flavor}_{layer}"] = ak.num(self.events.IsoTrack[selected])
         if self._missing_outer_columns_enabled():
             # SYST-08 (legacy DisTrkNoNMissOut): the full search selection with
             # only the >= 3 missing-outer-hits requirement removed, per layer

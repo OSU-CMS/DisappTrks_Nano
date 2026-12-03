@@ -703,6 +703,7 @@ def isolated_track_selection_cutflow_masks(
     layer: str = "combinedBins",
     require_high_purity: bool = True,
     require_dedx_max_over_median: bool = True,
+    pt_min: float = 55.0,
 ):
     """Cumulative masks through the AN Table-18 isolated-track endpoint."""
 
@@ -711,6 +712,7 @@ def isolated_track_selection_cutflow_masks(
         layer=layer,
         require_high_purity=require_high_purity,
         require_dedx_max_over_median=require_dedx_max_over_median,
+        pt_min=pt_min,
     )
     return {
         field: search_masks[field]
@@ -724,6 +726,7 @@ def candidate_track_selection_cutflow_masks(
     layer: str = "combinedBins",
     require_high_purity: bool = True,
     require_dedx_max_over_median: bool = True,
+    pt_min: float = 55.0,
 ):
     """Cumulative masks through the AN Table-19 candidate-track endpoint."""
 
@@ -733,6 +736,7 @@ def candidate_track_selection_cutflow_masks(
             layer=layer,
             require_high_purity=require_high_purity,
             require_dedx_max_over_median=require_dedx_max_over_median,
+            pt_min=pt_min,
         )
     )
     mask = masks["track_dedxMaxOverMedian"]
@@ -772,6 +776,7 @@ def disappearing_track_selection_cutflow_masks(
     layer: str = "combinedBins",
     require_high_purity: bool = True,
     require_dedx_max_over_median: bool = True,
+    pt_min: float = 55.0,
 ):
     """Cumulative masks through the AN Table-20 disappearing-track endpoint."""
 
@@ -781,6 +786,7 @@ def disappearing_track_selection_cutflow_masks(
             layer=layer,
             require_high_purity=require_high_purity,
             require_dedx_max_over_median=require_dedx_max_over_median,
+            pt_min=pt_min,
         )
     )
     mask = masks["track_tauVeto"]
@@ -1182,8 +1188,11 @@ def invariant_mass(
     return np.sqrt(np.maximum(mass2, 0.0))
 
 
-def build_muon_veto_tag_probe_pairs(tags, probes):
-    """Build flat per-event muon-tag/probe-track pairs for P(muon veto)."""
+def build_muon_veto_tag_probe_pairs(tags, probes, *, require_missing_outer_hits: bool = True):
+    """Build flat per-event muon-tag/probe-track pairs for P(muon veto).
+
+    ``require_missing_outer_hits=False`` drops the >= 3 missing-outer-hits term from the P_veto pass field (lepton
+    MC closure, relaxed selection)."""
     import awkward as ak
 
     tag, probe = ak.unzip(ak.cartesian([tags, probes], axis=1))
@@ -1216,7 +1225,7 @@ def build_muon_veto_tag_probe_pairs(tags, probes):
             | (d_r_min_loose_muon > 0.15),
             "probe_passMuonPVetoNoFiducial": (
                 ((probe.dRMinMuon < 0.0) | (probe.dRMinMuon > 0.15))
-                & (probe.missingOuterHits >= 3)
+                & ((probe.missingOuterHits >= 3) if require_missing_outer_hits else True)
             ),
             "probe_firesTrigger": probe_fires_trigger,
         }
@@ -1229,8 +1238,11 @@ def build_lepton_veto_tag_probe_pairs(
     *,
     tag_mass: float,
     probe_mass: float,
+    require_missing_outer_hits: bool = True,
 ):
-    """Build generic lepton-tag/probe-track pairs for electron/tau Pveto."""
+    """Build generic lepton-tag/probe-track pairs for electron/tau Pveto.
+
+    ``require_missing_outer_hits=False``: as for :func:`build_muon_veto_tag_probe_pairs`."""
     import awkward as ak
 
     tag, probe = ak.unzip(ak.cartesian([tags, probes], axis=1))
@@ -1274,13 +1286,13 @@ def build_lepton_veto_tag_probe_pairs(
             "probe_passElectronPVetoNoFiducial": (
                 ((probe.dRMinElectron < 0.0) | (probe.dRMinElectron > 0.15))
                 & (probe.caloEnergy < 10.0)
-                & (probe.missingOuterHits >= 3)
+                & ((probe.missingOuterHits >= 3) if require_missing_outer_hits else True)
             ),
             "probe_passTauPVetoNoFiducial": (
                 ((probe.dRMinTauHad < 0.0) | (probe.dRMinTauHad > 0.15))
                 & ((probe.dRMinJet < 0.0) | (probe.dRMinJet > 0.5))
                 & (probe.caloEnergy < 10.0)
-                & (probe.missingOuterHits >= 3)
+                & ((probe.missingOuterHits >= 3) if require_missing_outer_hits else True)
             ),
             "probe_firesTrigger": probe_fires_trigger,
         }
@@ -1662,6 +1674,7 @@ def search_track_cutflow_masks(
     require_high_purity: bool = True,
     require_dedx_max_over_median: bool = True,
     require_no_missing_inner_middle: bool = True,
+    pt_min: float = 55.0,
 ):
     """Return cumulative track masks for debugging the search-track selection.
 
@@ -1684,7 +1697,8 @@ def search_track_cutflow_masks(
     the missing inner/middle hit distributions, so it cannot also cut on them.
     """
     masks = {}
-    mask = tracks.pt > 55.0
+    # pt_min != 55 only for the lepton MC closure (relaxed track pT); the stage key keeps its name.
+    mask = tracks.pt > pt_min
     masks["track_pt55"] = mask
 
     mask = mask & (abs(tracks.eta) < 2.1)
