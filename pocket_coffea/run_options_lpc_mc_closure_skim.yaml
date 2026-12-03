@@ -1,0 +1,46 @@
+# LPC Dask options for the background-MC closure skim (jobs/run_mc_closure_skim.sh); otherwise identical to
+# run_options_lpc_dask.yaml. 2026-12-03: 150k-event chunks at 4 GB killed every worker on high-HT Z->nunu (the skim
+# keeps ~70% of those large events and holds a whole kept chunk in memory to write it): 50k events, 6 GB.
+#
+# LPC Dask options for the custom executor in executors_lpc.py.
+# Defaults are intentionally conservative so the first test only proves that
+# LPC can start workers in the right Python environment. Override scaleout and
+# queue on the command line for production.
+#
+# Use with:
+#   python -m pocket_coffea.scripts.runner run \
+#     --cfg config.py \
+#     --outputdir analysis_output/TAG \
+#     --executor dask@lpc \
+#     --executor-custom-setup executors_lpc.py \
+#     --custom-run-options run_options_lpc_dask.yaml
+
+scaleout: 200
+chunksize: 50000
+cores-per-worker: 1
+mem-per-worker: "6GB"
+disk-per-worker: "2GB"
+queue: "microcentury"
+adaptive: false
+retries: 3
+tree-reduction: 10
+skip-bad-files: false  # 2026-11-30: fail+retry instead of silently dropping unreadable chunks (they caused incomplete outputs)
+
+# Let lpcjobqueue choose an LPC-safe scheduler port unless you need to pin one.
+dask-scheduler-port: null
+dask-scheduler-host: null
+dask-worker-start-timeout: 18000
+
+# The lpcjobqueue bootstrap creates/activates the .env inside ./shell. Workers
+# should use that same virtualenv so lpcjobqueue, PocketCoffea, and this package
+# are all visible.
+local-virtualenv: true
+conda-env: false
+worker-python: "/srv/.env/bin/python"
+custom-setup-commands: null
+
+# Extra condor submit directives for the dask workers (merged into job_extra_directives in executors_lpc.py).
+# 2026-11-20: keep workers off cmswn2222.fnal.gov, a black-hole worker node where every dask worker dies at
+# startup ("Nanny failed to start"); condor appends its default Arch/OpSys/Disk/Memory requirements to this.
+dask-job-extra-directives:
+  requirements: (TARGET.Machine =!= "cmswn2222.fnal.gov")

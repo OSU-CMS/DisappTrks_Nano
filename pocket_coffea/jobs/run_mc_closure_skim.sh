@@ -43,7 +43,7 @@ PY
   else
     nf=$(python -c "import json; print(sum(len(v['files']) for v in json.load(open('$json')).values() if v['metadata']['sample'] == '$sample'))")
     so=$(( nf / 4 )); [ $so -lt 30 ] && so=30; [ $so -gt 150 ] && so=150
-    execopts="--executor dask@lpc --executor-custom-setup executors_lpc.py --custom-run-options run_options_lpc_dask.yaml --scaleout $so --queue workday"
+    execopts="--executor dask@lpc --executor-custom-setup executors_lpc.py --custom-run-options run_options_lpc_mc_closure_skim.yaml --scaleout $so --queue workday"
   fi
   echo "=== START $era $sample -> $dest $(date)"
   env DISAPPTRKS_PUPPI_METNOMU=1 DISAPPTRKS_CATEGORY_MODE=mc_closure_skim DISAPPTRKS_SKIM_OUTPUT=$dest \
