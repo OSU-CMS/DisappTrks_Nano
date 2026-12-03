@@ -13,6 +13,12 @@
 #       signal: 2023D signal, ctau 100 cm, same reweighting
 #                                          -> analysis_output/2023D/fake_tracks/basic_angular_signal_pu<era>_v2
 #   ERAS=a,b (required), SMOKE=1 (1 file and 1 chunk per dataset, iterative, tag suffix _smoke), SCALEOUT_MAX=100
+#   MC_INPUT=closure_skim (JOB=angular KIND=bkgmc only): read the 2023D background-MC closure skim (mc_closure_skim
+#       mode, CLOSURE_SKIM_TAG=v1) instead of full NanoAOD. Same result -- the skim keeps every MET-triggered event and
+#       basic_no_angular requires the MET trigger OR -- at about a quarter of the events. Takes each group's
+#       analysis_output/2023D/mc_closure_skim/<group>_<tag>/skimmed_dataset_definition.json if it exists here, otherwise
+#       the delivered copy under /store/group/lpcdisapptrks/disapptrks_output/2023D/mc_closure_skim/<group>_<tag>/,
+#       and merges the 7 groups into analysis_output/2023D/mc_closure_skim/angular_merged_<tag>/. Same output path.
 source /srv/.bashrc >/dev/null 2>&1
 export X509_USER_PROXY=${X509_USER_PROXY:-/uscms/home/$(id -un)/x509up_u$(id -u)}
 cd /srv/pocket_coffea
@@ -20,6 +26,41 @@ declare -A YEAR=([2022CD]=2022_preEE [2022EFG]=2022_postEE [2023C]=2023_preBPix 
 COMMON="DISAPPTRKS_DEDX_MAX_OVER_MEDIAN=2.0,2.5 DISAPPTRKS_PUPPI_METNOMU=1"
 BASIC="DISAPPTRKS_FAKE_TRACK_CONTROL=basic DISAPPTRKS_REQUIRE_FIDUCIAL_MAPS=1 DISAPPTRKS_ENABLE_FAKE_SIDEBAND_HISTOGRAMS=0 DISAPPTRKS_FAKE_TRACK_REQUIRE_DEDX_CUT=1"
 SFX=""; [ "$SMOKE" = 1 ] && SFX=_smoke
+CLOSURE_GROUPS="MC_Zto2Nu MC_TT MC_WtoLNu MC_QCD MC_SingleTop MC_Diboson MC_DYto2L"
+closure_skim_json() {  # prints the merged 2023D closure-skim definition, or fails if a group is missing
+  local tag=${CLOSURE_SKIM_TAG:-v1} g f
+  local dir=analysis_output/2023D/mc_closure_skim/angular_merged_${tag} files=()
+  local eos=root://cmseos.fnal.gov//store/group/lpcdisapptrks/disapptrks_output/2023D/mc_closure_skim
+  mkdir -p "$dir"
+  for g in $CLOSURE_GROUPS; do
+    f=analysis_output/2023D/mc_closure_skim/${g}_${tag}/skimmed_dataset_definition.json
+    if [ ! -f "$f" ]; then
+      f=$dir/${g}_${tag}_skimmed_dataset_definition.json
+      xrdcp -s -f "$eos/${g}_${tag}/skimmed_dataset_definition.json" "$f" ||
+        { echo "MISSING closure skim definition for $g ($tag), locally and on EOS" >&2; rm -f "$f"; return 1; }
+    fi
+    files+=("$f")
+  done
+  python - "$dir/skimmed_dataset_definition.json" "${files[@]}" >&2 <<'EOP' || return 1
+import json, sys
+merged = {}
+for f in sys.argv[2:]:
+    for k, v in json.load(open(f)).items():
+        assert k not in merged, f"{k} appears in two closure-skim groups"
+        m = v["metadata"]
+        assert str(m.get("isSkim")) in ("True", "true"), f"{k} in {f} is not a skimmed definition"
+        assert m["year"] == "2023_postBPix", f"{k} in {f}: year {m['year']}"
+        merged[k] = v
+json.dump(merged, open(sys.argv[1], "w"), indent=1)
+print(f"closure skim: {len(merged)} datasets, {sum(len(v['files']) for v in merged.values())} files -> {sys.argv[1]}")
+EOP
+  echo "$dir/skimmed_dataset_definition.json"
+}
+case "${MC_INPUT:-nano}" in
+  nano) ;;
+  closure_skim) [ "$JOB:$KIND" = angular:bkgmc ] || { echo "MC_INPUT=closure_skim is for JOB=angular KIND=bkgmc only"; exit 1; } ;;
+  *) echo "MC_INPUT must be nano or closure_skim"; exit 1 ;;
+esac
 [ -n "$ERAS" ] || { echo "ERAS is required"; exit 1; }
 for era in ${ERAS//,/ }; do
   sample=""; puenv=""
@@ -35,7 +76,9 @@ for era in ${ERAS//,/ }; do
                          case $era in 2024|2025|2026) ;; *) echo "$KIND: ERAS must be within 2024,2025,2026"; exit 1 ;; esac
                          mode=fake_tracks; year=2023_postBPix; puenv="DISAPPTRKS_PILEUP_TARGET_YEAR=$era"
                          flags="$BASIC DISAPPTRKS_ANGULAR_HISTOGRAMS=1"
-                         if [ "$KIND" = bkgmc ]; then json=datasets/eos_2023D_BkgMC_OSUv3.json   # all background samples
+                         if [ "$KIND" = bkgmc ] && [ "${MC_INPUT:-nano}" = closure_skim ]; then
+                           json=$(closure_skim_json) || exit 1
+                         elif [ "$KIND" = bkgmc ]; then json=datasets/eos_2023D_BkgMC_OSUv3.json   # all background samples
                          else json=datasets/eos_signal_ctau100_2023D_OSUv3.json; sample=SIGNAL_Chargino; fi
                          out=analysis_output/2023D/fake_tracks/basic_angular_${KIND}_pu${era}_v2 ;;
     *) echo "JOB=trigger_paths KIND=data|wjets, or JOB=angular KIND=data|bkgmc|signal"; exit 1 ;;
