@@ -370,9 +370,8 @@ def resolve_dataset_json(value: str, *, localdir: str) -> str:
     return tmp_path
 
 
-def _outside_fiducial_hot_spots(pairs, hot_spots):
-    eta = pairs.probe_eta if "probe_eta" in pairs.fields else pairs.eta
-    phi = pairs.probe_phi if "probe_phi" in pairs.fields else pairs.phi
+def _outside_fiducial_hot_spots_loop(eta, phi, hot_spots):
+    """Reference implementation (one awkward broadcast per hot spot); fallback for layouts the fast path skips."""
     mask = ak.ones_like(eta, dtype=bool)
     for hot_spot in hot_spots:
         deta = eta - float(hot_spot["eta"])
@@ -383,6 +382,48 @@ def _outside_fiducial_hot_spots(pairs, hot_spots):
         radius = float(hot_spot["radius"])
         mask = mask & (np.sqrt(deta * deta + dphi * dphi) > radius)
     return mask
+
+
+_HOT_SPOT_BLOCK = 20000  # tracks per numpy block: block x n_hot_spots temporaries stay ~100 MB for ~500 hot spots
+
+
+def _outside_hot_spots_numpy(eta, phi, hot_spots):
+    """Flat numpy version of the loop: identical arithmetic per (track, hot spot), in the tracks' own float dtype
+    (the loop's python-float operands are cast to that dtype), all hot spots at once in blocks of tracks."""
+    dtype = eta.dtype
+    h_eta = np.array([float(h["eta"]) for h in hot_spots]).astype(dtype)
+    h_phi = np.array([float(h["phi"]) for h in hot_spots]).astype(dtype)
+    h_rad = np.array([float(h["radius"]) for h in hot_spots]).astype(dtype)
+    keep = np.ones(len(eta), dtype=bool)
+    for start in range(0, len(eta), _HOT_SPOT_BLOCK):
+        e = eta[start:start + _HOT_SPOT_BLOCK, None]
+        f = phi[start:start + _HOT_SPOT_BLOCK, None]
+        deta = e - h_eta
+        diff = f - h_phi
+        dphi = np.arctan2(np.sin(diff), np.cos(diff))
+        keep[start:start + _HOT_SPOT_BLOCK] = np.all(np.sqrt(deta * deta + dphi * dphi) > h_rad, axis=1)
+    return keep
+
+
+def _outside_fiducial_hot_spots(pairs, hot_spots):
+    eta = pairs.probe_eta if "probe_eta" in pairs.fields else pairs.eta
+    phi = pairs.probe_phi if "probe_phi" in pairs.fields else pairs.phi
+    if not hot_spots:
+        return ak.ones_like(eta, dtype=bool)
+    # Fast path (2026-12-04; the per-hot-spot awkward loop took up to ~1 h on one large chunk): flat or one-level
+    # jagged, non-optional float arrays; bit-identical to _outside_fiducial_hot_spots_loop (verified on 2023D skims).
+    try:
+        if eta.ndim == 1:
+            return ak.Array(_outside_hot_spots_numpy(ak.to_numpy(eta), ak.to_numpy(phi), hot_spots))
+        if eta.ndim == 2:
+            counts = ak.num(eta, axis=1)
+            keep = _outside_hot_spots_numpy(
+                ak.to_numpy(ak.flatten(eta, axis=1)), ak.to_numpy(ak.flatten(phi, axis=1)), hot_spots
+            )
+            return ak.unflatten(keep, counts)
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return _outside_fiducial_hot_spots_loop(eta, phi, hot_spots)
 SKIM_DROP_COLLECTIONS = frozenset((
     "L1", "DisplacedMuon", "Proton", "PPSLocalTrack", "SV", "Photon", "FatJet", "FatJetPFCand", "SubJet",
     "LowPtElectron", "SoftActivityJet", "SoftActivityJetHT", "SoftActivityJetHT2", "SoftActivityJetHT5",
