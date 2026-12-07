@@ -752,6 +752,13 @@ def _hist_count_sum(hist_obj: Any, *, category: str = "inclusive") -> float:
             hist_obj = hist_obj[{"cat": category}]
         except Exception:
             return 0.0
+    # MC histograms also carry a systematic "variation" axis (data ones do
+    # not); count the nominal variation, as _strip_category_axes does.
+    if "variation" in axis_names:
+        try:
+            hist_obj = hist_obj[{"variation": "nominal"}]
+        except Exception:
+            return 0.0
 
     axes = list(hist_obj.axes)
     if len(axes) != 1:
