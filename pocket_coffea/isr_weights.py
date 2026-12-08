@@ -2,8 +2,8 @@
 
 Legacy OSUT3Analysis ISRWeightProducer: the weight is the Z->mumu data/MC scale factor evaluated at the
 generator-level pT of the electroweakino pair -- the vector sum of every chargino (1000024) and neutralino
-(1000022) GenPart that is a last copy but not a first copy (requireLastNotFirstCopy, Pythia8 style; this
-drops the neutralino from the chargino decay, which is first and last copy at once). Beyond the last bin the
+(1000022, and 1000023 for the higgsino C1N2 events; the wino samples have no N2) GenPart that is a last copy but not a first copy (requireLastNotFirstCopy, Pythia8 style; this
+drops the neutralino from the chargino decay, N1 or N2, which is first and last copy at once). Beyond the last bin the
 last bin applies. Up/down = SF +- its statistical error, in every bin together.
 
 Run 2 multiplied a second, MadGraph/PYTHIA factor because its signal was PYTHIA-only; the Run 3 signal is
@@ -32,7 +32,7 @@ ERA_FOR_YEAR = {
     "2023_preBPix": "2023C",
     "2023_postBPix": "2023D",
 }
-SUSY_PDGIDS = (1000022, 1000024)
+SUSY_PDGIDS = (1000022, 1000023, 1000024)
 
 
 def load_scale_factors(path=DEFAULT_PATH):
@@ -46,7 +46,7 @@ def electroweakino_pair_pt(genpart):
     last = ((flags >> 13) & 1) == 1
     first = ((flags >> 12) & 1) == 1
     pid = abs(genpart.pdgId)
-    susy = (pid == SUSY_PDGIDS[0]) | (pid == SUSY_PDGIDS[1])
+    susy = (pid == SUSY_PDGIDS[0]) | (pid == SUSY_PDGIDS[1]) | (pid == SUSY_PDGIDS[2])
     sel = susy & last & ~first
     px = ak.sum(ak.where(sel, genpart.pt * np.cos(genpart.phi), 0.0), axis=1)
     py = ak.sum(ak.where(sel, genpart.pt * np.sin(genpart.phi), 0.0), axis=1)

@@ -29,6 +29,7 @@ from pocket_coffea.lib.weights.common import common_weights
 from pocket_coffea.utils.configurator import Configurator
 
 import cuts
+import higgsino_weights
 import isr_weights
 import met_trigger_weights
 import pileup_weights
@@ -105,6 +106,7 @@ from workflow import DisappTrksProcessor
 cloudpickle.register_pickle_by_value(cuts)
 cloudpickle.register_pickle_by_value(pileup_weights)
 cloudpickle.register_pickle_by_value(isr_weights)
+cloudpickle.register_pickle_by_value(higgsino_weights)
 cloudpickle.register_pickle_by_value(met_trigger_weights)
 cloudpickle.register_pickle_by_value(workflow)
 # Dask workers can run in a slightly different import context inside the LPC
@@ -2678,6 +2680,24 @@ if enable_signal_met_trigger:
     _signal_inclusive = signal_pileup_bysample.get("SIGNAL_Chargino", {}).get("inclusive", [])
     signal_pileup_bysample = {"SIGNAL_Chargino": {"inclusive": [*_signal_inclusive, "met_trigger_sf"]}}
 
+# Higgsino production-mode weight (higgsino_weights.py, 2026-12-08): AMSB higgsino events are reweighted from the
+# generated C1C1/C1N1/C1N2 mix to the theory cross-section mix (N1 and N2 degenerate, sigma = C1C1 + 2 x N1C1).
+# Always on for SIGNAL_Chargino rather than opt-in, since a higgsino yield without it is wrong; it is exactly 1 for
+# every dataset that is not AMSB higgsino, so wino outputs are unchanged. Nominal only (no variations), so it is
+# added to the weights but not to the weight variations below.
+weights_classes = [
+    *weights_classes,
+    higgsino_weights.make_higgsino_process_weight(
+        higgsino_weights.load_table(os.environ.get("DISAPPTRKS_HIGGSINO_PROCESS_FILE", higgsino_weights.DEFAULT_PATH))
+    ),
+]
+signal_weights_bysample = {
+    **signal_pileup_bysample,
+    "SIGNAL_Chargino": {
+        "inclusive": [*signal_pileup_bysample.get("SIGNAL_Chargino", {}).get("inclusive", []), "higgsino_process"]
+    },
+}
+
 
 # Opt-in official jet energy corrections (2026-10-28). The OSUv2 2023 data Nano was produced with
 # 130X_dataRun3_PromptAnalysis_v1, whose JECs leave 2023C/D data jets ~10-15% low vs MC (Z+jet balance);
@@ -2752,8 +2772,9 @@ cfg = Configurator(
     # -- no bysample exclusion needed. weights_classes registers the full
     # common_weights bundle (pileup, lepton/jet SFs, ...) for future use;
     # only genWeight/lumi/XS are activated by default (plus pileup for
-    # SIGNAL_Chargino with DISAPPTRKS_SIGNAL_PILEUP=1, see above).
-    weights={"common": {"inclusive": common_inclusive_weights}, "bysample": signal_pileup_bysample},
+    # SIGNAL_Chargino with DISAPPTRKS_SIGNAL_PILEUP=1, and the higgsino production-mode
+    # weight, 1 except for AMSB higgsino, see above).
+    weights={"common": {"inclusive": common_inclusive_weights}, "bysample": signal_weights_bysample},
     weights_classes=weights_classes,
     variations={
         "weights": {"common": {"inclusive": []}, "bysample": signal_pileup_bysample},
